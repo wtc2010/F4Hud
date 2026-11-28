@@ -29,5 +29,6 @@
   "f4hud.value.off": "Off",
   "f4hud.done": "Done",
   "f4hud.hint.failed": "F4Hud: picture-in-picture failed",
-  "f4hud.hint.waiting": "F4Hud: preparing..."
+  "f4hud.hint.waiting": "F4Hud: preparing...",
+  "f4hud.hint.out_of_range": "F4Hud: viewpoint is outside render distance, press R to re-aim"
 }

@@ -35,8 +35,8 @@ import org.lwjgl.opengl.GL30;
 public final class PipRenderer {
    public static final int PIP_W = 320;
    public static final int PIP_H = 180;
-   private static final float NEAR = 0.05F;
-   private static final float FAR = 2000.0F;
+   private static final float NEAR = 0.1F;
+   private static final float FAR = 4096.0F;
    private static TextureTarget target;
    private static TextureTarget saveTarget;
    private static DynamicTexture texture;
@@ -62,6 +62,8 @@ public final class PipRenderer {
    private static long lastDebugMillis;
    private static Method methodSetPosition;
    private static Method methodSetRotation;
+   private static boolean outOfRange;
+   private static double outOfRangeBlocks;
 
    private PipRenderer() {
    }
@@ -265,6 +267,31 @@ public final class PipRenderer {
             var13 = var14.getXRot();
          }
 
+         // 1.1.9: 小窗相机与玩家距离超过渲染距离后，那一带区块已经不在客户端可见集合里，
+         // 继续渲染只会得到一片空白；此时保留上一帧并提示按 R 重新取景。
+         if (!Boolean.getBoolean("f4hud.debugIgnoreRange")) {
+            double varPoseDistSqr = var0.player.getEyePosition(var4).distanceToSqr(var6, var8, var10);
+            int varRenderDist = Math.max(4, var0.options.renderDistance().get());
+            double varRangeBlocks = Math.max(48.0, (double)varRenderDist * 16.0 - 32.0);
+            if (varPoseDistSqr > varRangeBlocks * varRangeBlocks) {
+               if (!outOfRange) {
+                  F4HudMod.LOGGER
+                     .info(
+                        "[F4Hud] PiP pose is {} blocks away from the player (render distance {} chunks); keeping the last frame",
+                        (double)Math.round(Math.sqrt(varPoseDistSqr) * 10.0) / 10.0,
+                        varRenderDist
+                     );
+               }
+
+               outOfRange = true;
+               outOfRangeBlocks = (double)Math.round(Math.sqrt(varPoseDistSqr) * 10.0) / 10.0;
+               frameRequested = false;
+               lastFrameMillis = System.currentTimeMillis();
+               return;
+            }
+         }
+
+         outOfRange = false;
          RenderTarget var46 = var0.getMainRenderTarget();
          boolean[] var47 = new boolean[]{false};
          rendering = true;
@@ -300,7 +327,7 @@ public final class PipRenderer {
                }
             }
 
-            Matrix4f var48 = new Matrix4f().setPerspective((float)Math.toRadians((double)var5.fov), 1.7777778F, 0.05F, 2000.0F);
+            Matrix4f var48 = new Matrix4f().setPerspective((float)Math.toRadians((double)var5.fov), 1.7777778F, NEAR, FAR);
             Matrix4f var18 = new Matrix4f().rotation(var16.rotation().conjugate(new Quaternionf()));
             Vec3 var49 = var16.getPosition();
             RenderTarget var50 = var0.getMainRenderTarget();
@@ -420,6 +447,9 @@ public final class PipRenderer {
                var0.setColor(1.0F, 1.0F, 1.0F, var2.opacity);
                var0.blit(textureLocation, var9, var10, var5, var6, 0.0F, 0.0F, 320, 180, 320, 180);
                var0.setColor(1.0F, 1.0F, 1.0F, 1.0F);
+               if (outOfRange) {
+                  drawOutOfRangeBadge(var1, var0, var9, var10, var5, var6);
+               }
             } else {
                drawHint(var1, var0, var9, var10, var5, var6);
             }
@@ -427,11 +457,21 @@ public final class PipRenderer {
       }
    }
 
+   private static void drawOutOfRangeBadge(Minecraft var0, GuiGraphics var1, int var2, int var3, int var4, int var5) {
+      try {
+         MutableComponent var6 = Component.translatable("f4hud.hint.out_of_range");
+         var1.fill(var2, var3, var2 + var4, var3 + 12, 1728053247);
+         var1.drawString(var0.font, var6, var2 + 4, var3 + 2, 16763904, false);
+      } catch (Throwable var7) {
+         F4HudMod.LOGGER.error("[F4Hud] out-of-range badge draw failed", var7);
+      }
+   }
+
    private static void drawHint(Minecraft var0, GuiGraphics var1, int var2, int var3, int var4, int var5) {
       try {
          var1.fill(var2 - 1, var3 - 1, var2 + var4 + 1, var3 + var5 + 1, -16777216);
          var1.fill(var2, var3, var2 + var4, var3 + var5, Integer.MIN_VALUE);
-         MutableComponent var6 = Component.translatable(failed ? "f4hud.hint.failed" : "f4hud.hint.waiting");
+         MutableComponent var6 = Component.translatable(failed ? "f4hud.hint.failed" : (outOfRange ? "f4hud.hint.out_of_range" : "f4hud.hint.waiting"));
          var1.drawString(var0.font, var6, var2 + 6, var3 + 6, 16777215, false);
       } catch (Throwable var7) {
          F4HudMod.LOGGER.error("[F4Hud] hint draw failed", var7);

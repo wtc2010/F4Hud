@@ -29,5 +29,6 @@
   "f4hud.value.off": "关",
   "f4hud.done": "完成",
   "f4hud.hint.failed": "F4Hud: 画中画渲染失败",
-  "f4hud.hint.waiting": "F4Hud: 准备中…"
+  "f4hud.hint.waiting": "F4Hud: 准备中…",
+  "f4hud.hint.out_of_range": "F4Hud: 视角超出渲染范围，按 R 重新取景"
 }
