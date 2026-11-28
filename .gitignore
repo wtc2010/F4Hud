@@ -1,0 +1,11 @@
+# gradle / build
+build/
+dist/
+.gradle/
+run/
+# offline build outputs
+build/javac.log
+*.log
+# ide
+.idea/
+*.iml

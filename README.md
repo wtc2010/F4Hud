@@ -189,3 +189,22 @@ Soft-compatible with Sodium, EntityCulling and CamUtilities via reflection; no M
 ```bash
 ./gradlew build   # requires JDK 21
 ```
+
+---
+
+## 构建
+
+**标准方式**（需要能访问 `maven.neoforged.net`）：
+
+```bash
+./gradlew build        # 产物在 build/libs/f4hud-1.1.8.jar
+```
+
+**离线方式**（国内网络下 maven.neoforged.net 常常超时；直接用本机已装好的 Minecraft/NeoForge jar 当 classpath）：
+
+```bash
+python build_offline.py [--libs <libraries 目录>] [--jdk <JDK21 目录>]
+# 产物在 dist/f4hud-1.1.8-offline.jar
+```
+
+默认 `--libs` 指向 PCL 的 `.minecraft\libraries`，需要 `net/minecraft/client/1.21.1-*/*-srg.jar`、`net/neoforged/neoforge/21.1.265/*-universal.jar` 以及 joml / slf4j / lwjgl 等依赖；缺哪个就补哪个版本的 jar 升级 `gradle.properties` 里的 `neo_version`。
