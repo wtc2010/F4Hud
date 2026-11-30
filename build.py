@@ -1,38 +1,99 @@
-
 # -*- coding: utf-8 -*-
-"""F4Hud build script: compile with javac against the F4 mod-test instance classpath, package a mod jar."""
+"""F4Hud build script: compile with javac against a frozen copy of the F4 mod-test
+instance classpath, then package the mod jar.
+
+Classpath resolution order:
+  1. --deps-only / G: offline / version json missing  -> ROOT/.deps (frozen snapshot)
+  2. otherwise                                        -> G:\\...\\.minecraft (live instance)
+Run `python build.py --sync-deps` while the drive is plugged in to refresh ROOT/.deps.
+"""
 import json, os, re, shutil, subprocess, sys, zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+DEPS = os.path.join(ROOT, '.deps')
 MC_HOME = r'G:\0\我的世界重度机械症整合包\.minecraft'
 VERSION_ID = 'F4模组测试'
 JDK = r'C:\Users\seewo\Doubao\chats\2026-10-23\new-chat-1\jdk21\jdk-21.0.13+9'
 JAVAC = os.path.join(JDK, 'bin', 'javac.exe')
-LIB = os.path.join(MC_HOME, 'libraries')
 
-CLIENT_JAR = os.path.join(LIB, r'net\minecraft\client\1.21.1-20240808.144430\client-1.21.1-20240808.144430-srg.jar')
-NEOFORGE_JAR = os.path.join(LIB, r'net\neoforged\neoforge\21.1.265\neoforge-21.1.265-universal.jar')
+CLIENT_REL = r'net\minecraft\client\1.21.1-20240808.144430\client-1.21.1-20240808.144430-srg.jar'
+NEOFORGE_REL = r'net\neoforged\neoforge\21.1.265\neoforge-21.1.265-universal.jar'
 
-def classpath():
-    cp = [CLIENT_JAR, NEOFORGE_JAR]
-    vj = os.path.join(MC_HOME, 'versions', VERSION_ID, VERSION_ID + '.json')
-    with open(vj, encoding='utf-8') as f:
+ARGS = [a for a in sys.argv[1:] if a.startswith('-')]
+SYNC_DEPS = '--sync-deps' in ARGS
+DEPS_ONLY = '--deps-only' in ARGS
+
+
+def version_json(root):
+    return os.path.join(root, 'versions', VERSION_ID, VERSION_ID + '.json')
+
+
+def lib_paths(root):
+    """Relative library paths (posix separators) listed by the instance json."""
+    out = []
+    with open(version_json(root), encoding='utf-8') as f:
         data = json.load(f)
     for lib in data.get('libraries', []):
         path = (lib.get('downloads') or {}).get('artifact', {}).get('path')
-        if not path:
+        if path:
+            out.append(path)
+    return out
+
+
+def sync_deps():
+    """Freeze the classpath into ROOT/.deps so the project builds without the USB drive."""
+    if not os.path.exists(version_json(MC_HOME)):
+        print('SYNC_FAILED: 找不到 %s（U 盘插上了吗？）' % version_json(MC_HOME))
+        sys.exit(2)
+    src_lib = os.path.join(MC_HOME, 'libraries')
+    dst_lib = os.path.join(DEPS, 'libraries')
+    copied = skipped = 0
+    for rel in lib_paths(MC_HOME) + [CLIENT_REL.replace('\\', '/'), NEOFORGE_REL.replace('\\', '/')]:
+        src = os.path.join(src_lib, rel.replace('/', os.sep))
+        if not os.path.exists(src):
+            skipped += 1
             continue
-        p = os.path.join(LIB, path.replace('/', os.sep))
+        dst = os.path.join(dst_lib, rel.replace('/', os.sep))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(src):
+            shutil.copy2(src, dst)
+            copied += 1
+    os.makedirs(os.path.dirname(version_json(DEPS)), exist_ok=True)
+    shutil.copy2(version_json(MC_HOME), version_json(DEPS))
+    total = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(dst_lib) for f in fs)
+    print('SYNC_OK: 新增/更新 %d 个 jar，缺失跳过 %d 个，缓存共 %.1f MB' % (copied, skipped, total / 1048576.0))
+    print('SYNC_DEPS=%s' % DEPS)
+
+
+def pick_root():
+    """Live instance when the drive is present, frozen cache otherwise."""
+    if DEPS_ONLY:
+        return DEPS, 'forced (.deps)'
+    if os.path.exists(version_json(MC_HOME)):
+        return MC_HOME, 'live (G:)'
+    if os.path.exists(version_json(DEPS)):
+        return DEPS, 'cache (.deps)'
+    print('NO_CLASSPATH: G: 不在线，且没有 .deps 缓存。插上 U 盘跑一次 --sync-deps')
+    sys.exit(2)
+
+
+def classpath(root):
+    lib = os.path.join(root, 'libraries')
+    cp = [os.path.join(lib, CLIENT_REL), os.path.join(lib, NEOFORGE_REL)]
+    for rel in lib_paths(root):
+        p = os.path.join(lib, rel.replace('/', os.sep))
         if os.path.exists(p):
             cp.append(p)
-    # dedupe preserving order
-    seen = set(); out = []
+    seen = set()
+    out = []
     for p in cp:
         k = p.lower()
-        if k in seen:
+        if k in seen or not os.path.exists(p):
             continue
-        seen.add(k); out.append(p)
+        seen.add(k)
+        out.append(p)
     return out
+
 
 def read_version():
     toml = os.path.join(ROOT, 'src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml')
@@ -41,12 +102,24 @@ def read_version():
     m = re.search(r'version\s*=\s*"([^"]+)"', txt)
     return m.group(1) if m else '0.0.0'
 
+
 def main():
-    cp = classpath()
+    if SYNC_DEPS:
+        sync_deps()
+        if '--sync-only' in ARGS:
+            return
+    root, why = pick_root()
+    cp = classpath(root)
+    print('classpath root:', root, '·', why)
     print('classpath jars:', len(cp))
-    for p in (CLIENT_JAR, NEOFORGE_JAR):
+    for p in (os.path.join(root, 'libraries', CLIENT_REL), os.path.join(root, 'libraries', NEOFORGE_REL)):
         if not os.path.exists(p):
-            print('MISSING:', p); sys.exit(2)
+            print('MISSING:', p)
+            sys.exit(2)
+    javac = JAVAC if os.path.exists(JAVAC) else (shutil.which('javac') or '')
+    if not javac:
+        print('NO_JAVAC: 既没有 %s，PATH 里也没有 javac' % JAVAC)
+        sys.exit(2)
     src_root = os.path.join(ROOT, 'src', 'main', 'java')
     sources = []
     for r, d, files in os.walk(src_root):
@@ -61,8 +134,10 @@ def main():
     os.makedirs(classes)
     argfile = os.path.join(ROOT, 'build', 'javac.args')
     os.makedirs(os.path.dirname(argfile), exist_ok=True)
+
     def sl(p):
         return p.replace('\\', '/')
+
     with open(argfile, 'w', encoding='utf-8') as f:
         f.write('-classpath\n"' + ';'.join(sl(p) for p in cp) + '"\n')
         f.write('-d\n"' + sl(classes) + '"\n')
@@ -72,7 +147,7 @@ def main():
         f.write('-sourcepath\n"' + sl(src_root) + '"\n')
         for s in sources:
             f.write('"' + sl(s) + '"\n')
-    r = subprocess.run([JAVAC, '@' + argfile], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    r = subprocess.run([javac, '@' + argfile], capture_output=True, text=True, encoding='utf-8', errors='replace')
     print('JAVAC_EXIT=', r.returncode)
     so = (r.stdout or '') + ('\nSTDERR:\n' + (r.stderr or '') if r.stderr else '')
     with open(os.path.join(ROOT, 'build', 'javac.log'), 'w', encoding='utf-8') as f:
@@ -81,7 +156,6 @@ def main():
         print(so.encode('ascii', 'replace').decode('ascii')[:8000])
     if r.returncode != 0:
         sys.exit(1)
-    # copy resources
     res = os.path.join(ROOT, 'src', 'main', 'resources')
     for r2, d2, files in os.walk(res):
         for f in files:
@@ -89,7 +163,6 @@ def main():
             dst = os.path.join(classes, os.path.relpath(src, res))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src, dst)
-    # package jar
     ver = read_version()
     dist = os.path.join(ROOT, 'dist')
     os.makedirs(dist, exist_ok=True)
@@ -106,9 +179,6 @@ def main():
         for name, p in entries:
             z.write(p, name)
     print('JAR_WRITTEN=%s size=%d entries=%d' % (jar_path, os.path.getsize(jar_path), len(entries)))
-    # dump class sizes
-    for name, p in entries:
-        if name.endswith('.class'):
-            print('  class %-60s %6d' % (name, os.path.getsize(p)))
+
 
 main()

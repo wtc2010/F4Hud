@@ -144,19 +144,32 @@ f4hud/
   screenshots/                          真机验证截图
 ```
 
-## 构建
+## 构建（U 盘不在也能跑）
 
 ```powershell
-python f4hud/build.py
+python build.py              # 有 U 盘就直连实例；没 U 盘自动用 .deps 缓存
+python build.py --sync-deps  # U 盘插上时跑一次，把 classpath 冻结进 .deps/（91.9 MB）
+python build.py --deps-only  # 强制只用缓存，验证「拔了 U 盘也能编」
 ```
 
-构建脚本会：
+1. classpath 来源按顺序判定：`G:\...\versions\F4模组测试\F4模组测试.json` 存在 → 直连实例；否则 → `.deps/`（`--sync-deps` 从实例拷来的冻结快照，108 个 jar + 两个关键 jar，共 91.9 MB，已在 `.gitignore` 里）；
+2. 用 `jdk-21.0.13` 的 javac（`--release 21`）编译，找不到就退回 PATH 里的 `javac`；
+3. 打包 `dist/f4hud-<version>.jar`，版本号取自 `neoforge.mods.toml`。
 
-1. 读 `G:\0\...\.minecraft\versions\F4模组测试\F4模组测试.json` 里的 144 个库 + NetForge 客户端 jar 组 classpath；
-2. 用 `jdk-21.0.13` 的 javac（`--release 21`）编译；
-3. 打包 `dist/f4hud-<version>.jar`。
+（JDK 路径在 build.py 顶部的 `JDK` 常量里，需要时改成自己的 JDK 21 即可。`python` 必须是真 Python，别用 WindowsApps 那个 store stub，否则报 `EXIT=9009`。）
 
-（JDK 路径在 build.py 顶部的 `JDK` 常量里，需要时改成自己的 JDK 21 即可。）
+## 发版流程
+
+```powershell
+python build.py                  # 改了代码就重打包
+git add -A
+git commit -m "F4Hud x.y.z：<一句话>"
+git push origin main             # https://gitee.com/low-budget-masterpiece/f4hud
+```
+
+- 远端默认分支 `main`，HTTPS 推送用的是本机已存的 Gitee 凭据（无 SSH key）；
+- `dist/` 下所有 jar 都入**库**（`.gitignore` 不再按版本号写例外），旧版本留在历史里；
+- `screenshots/` 与 `cover/` 目前不入库，README 里的图片链接在 Gitee 上会 404；要补就删 `.gitignore` 里那两行。
 
 ## 按键
 

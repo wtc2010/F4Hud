@@ -1,12 +1,15 @@
-# 编译中间产物（javac 的 classes / 解包出来的依赖）
+﻿# 编译中间产物
 build/
 
-# 旧版本 jar 的本地备份副本（dist/ 里保留发布用成品）
+# 冻结的 classpath 缓存（91.9 MB，build.py --sync-deps 从 U 盘实例生成）
+.deps/
+
+# 旧版本 jar 的本地备份副本
 backups/
 
-# dist 只留当前发布版，其余旧 jar 不进库
-dist/*.jar
-!dist/f4hud-1.1.10.jar
+# 文档用截图与封面（README 里的图片链接指向它们；要一起入库就删掉这两行）
+screenshots/
+cover/
 
 # Python / IDE
 __pycache__/
@@ -18,7 +21,3 @@ __pycache__/
 # Windows
 Thumbs.db
 desktop.ini
-
-# 文档用截图与封面（3.7 MB + 1.0 MB，README 里的图片链接指向它们；要进库就删掉这两行）
-screenshots/
-cover/
