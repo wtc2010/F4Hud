@@ -1,0 +1,24 @@
+# 编译中间产物（javac 的 classes / 解包出来的依赖）
+build/
+
+# 旧版本 jar 的本地备份副本（dist/ 里保留发布用成品）
+backups/
+
+# dist 只留当前发布版，其余旧 jar 不进库
+dist/*.jar
+!dist/f4hud-1.1.10.jar
+
+# Python / IDE
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+*.iml
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# 文档用截图与封面（3.7 MB + 1.0 MB，README 里的图片链接指向它们；要进库就删掉这两行）
+screenshots/
+cover/
