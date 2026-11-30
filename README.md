@@ -35,8 +35,9 @@ F4Hud 把「某一瞬间的视角」钉在屏幕角落：机位不动，画面�
 - 按下时自动预热，等地形真正渲染完成再取画面（避免小窗里一片空洞）
 - 与 F1 隐藏 GUI 联动（可关）
 - 实验性「画面里显示自己」：机位离角色超过 2.5 格时让玩家模型入镜
+- 走远或飞高导致取景点超出渲染距离时，保留最后一帧并提示，按 R 重新取景
 - 配置持久化到 `config/f4hud-client.json`，也可从模组列表打开设置
-- 无 Mixin、无额外前置，本体约 30 KB
+- 无 Mixin、无额外前置，本体约 55 KB
 
 ## 安装
 
@@ -54,8 +55,9 @@ F4Hud 把「某一瞬间的视角」钉在屏幕角落：机位不动，画面�
 | --- | --- |
 | `F4` | 开关小窗（开的时候捕获当前机位） |
 | `K` | 打开设置界面（没有其它界面打开时生效） |
+| `R` | 重新取景（取景点超出渲染距离后用它刷新） |
 
-两个按键都可以在「选项 → 控制」里改绑，分类为 `F4Hud`。
+按键都可以在「选项 → 控制」里改绑，分类为 `F4Hud`。
 
 ### 设置界面
 
@@ -112,8 +114,9 @@ F4Hud 把「某一瞬间的视角」钉在屏幕角落：机位不动，画面�
 | **Sodium** | 反射检测地形是否渲染完成 | 未完成时延长预热，避免空画面 |
 | **EntityCulling** | 反射临时关闭剔除 | 小窗渲染期间暂停剔除，避免实体闪烁 |
 | **CamUtilities** | 反射读取分离相机状态 | 处于自定义视角时以该机位为准 |
+| **Iris / Oculus** | 反射检测光影是否启用 | 光影下改走 GUI 阶段渲染通道，避免嵌套 `renderLevel`；投影排序原样还原，不污染 GUI |
 
-三者均为**软依赖**：没装就静默跳过，检测失败会降级并记录一条 warn，不会导致崩溃。
+以上均为**软依赖**：没装就静默跳过，检测失败会降级并记录一条 warn，不会导致崩溃。
 
 ### 调试开关
 
@@ -131,8 +134,9 @@ F4Hud 把「某一瞬间的视角」钉在屏幕角落：机位不动，画面�
 - 小窗内部固定 **320×180** 渲染，再按窗口尺寸放大，边缘会偏糊、有锯齿。
 - 画面中**不含**手持物品、HUD 元素与方块选中框。
 - 实时模式等于“每秒多渲染 N 次世界”，在大型整合包里建议把刷新间隔调到 200–500 ms，或使用冻结模式。
+- 客户端只保留玩家周围一轮渲染距离内的区块。取景点超出该范围后没有可渲染数据，此时会保留最后一帧并提示，需要按 R 重新取景。
+- 光影（Iris / Oculus）自 1.1.5 起做了兼容，但属于反射软适配，尚未覆盖所有光影包与所有阶段的边界情况；遇到异常请附日志反馈。
 - 依赖反射访问 `Camera` 的私有方法与其它模组的内部字段，游戏或相关模组更新后可能失效；失效时会降级成提示或实体闪烁，不会崩溃。
-- 未针对光影（Iris/Oculus）做专门适配，开启光影时的小窗画面请自行验证。
 - 与其它在 `AFTER_PARTICLES` 阶段做渲染的模组理论上存在状态互相干扰的可能。
 
 ## 实现简介
@@ -141,16 +145,18 @@ F4Hud 把「某一瞬间的视角」钉在屏幕角落：机位不动，画面�
 
 1. 记录机位（位置、yaw、pitch），必要时从 CamUtilities 读取分离相机。
 2. 在 `RenderLevelStageEvent` 的 `AFTER_PARTICLES` 阶段保存主帧缓冲、清屏。
-3. 自建 `Camera` 与投影矩阵（FOV 可调，近 0.05 / 远 2000，16:9），替换模型视图矩阵与视锥。
+3. 自建 `Camera` 与投影矩阵（FOV 可调，近 0.1 / 远 4096，16:9），替换模型视图矩阵与视锥。
 4. 暂停 EntityCulling，调用 `LevelRenderer.renderLevel(...)` 重绘世界（不画选中框）。
 5. 结果 blit 到离屏纹理，恢复主画面，上传为 `DynamicTexture`。
 6. 在 HUD 阶段按锚点与边距贴出，并按不透明度着色。
+
+装了光影时不会嵌套 `renderLevel`，改走 GUI 阶段（`RenderGuiEvent.Pre`）通道渲染，并在结束时还原投影矩阵与顶点排序。
 
 全程基于 NeoForge 事件与反射，不使用 Mixin。
 
 ## 从源码构建
 
-需要 JDK 21。
+需要 JDK 21。标准方式依赖 `maven.neoforged.net`；国内网络常超时，见文末《构建》一小节的离线方式。
 
 ```bash
 ./gradlew build
@@ -162,11 +168,14 @@ gradlew.bat build
 
 ## 更新日志
 
-### 1.1.4
+完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。最近几版：
 
-- **修正（关键）**：第二次渲染前清空并重置模型视图矩阵栈、替换为小窗自己的投影与剔除。此前栈顶残留主视角旋转，导致小窗内生物、玩家、箱子与木桶以错误变换绘制——表现为“窗口里看不到生物/玩家、晃视角时方块忽隐忽现”。
-- 第二次渲染期间暂停 EntityCulling 剔除，并先清颜色再绘制。
-- 设置中新增「画面里显示自己」（实验性，默认关闭）。
+- **1.1.9** — 修复走远/飞高后小窗变空白：取景点超出渲染距离时保留最后一帧并提示，按 R 重新取景；远景面 2000 → 4096。
+- **1.1.8** — 修复光影下按 F4 后屏幕文字闪烁（投影排序泄漏到同一帧的 GUI 绘制）。
+- **1.1.7** — 加入模组图标 `assets/f4hud/icon.png`。
+- **1.1.6** — 修正 Iris 保护判断位置，实时快照不再被误拦；失败改用 5s/10s/20s/40s/60s 退避重试。
+- **1.1.5** — 修复 Iris 下嵌套 `renderLevel` 导致的崩溃，改走 GUI 阶段通道。
+- 更早版本见 commit 历史与 Releases 页面。
 
 ## 反馈
 
@@ -184,7 +193,7 @@ gradlew.bat build
 
 Press `F4` to pin a window in a screen corner showing the world from the camera pose captured at that moment. Two modes: **frozen** (a single still frame) and **live** (the pose stays fixed while the scene keeps updating — mobs move, machines run, blocks change, and it does not follow your view). Press `K` to configure position, width, FOV, opacity, border, mode, refresh interval, and an experimental self-visibility option. Settings are stored in `config/f4hud-client.json`.
 
-Soft-compatible with Sodium, EntityCulling and CamUtilities via reflection; no Mixin, no extra dependencies. Client-only, MIT licensed.
+Soft-compatible with Sodium, EntityCulling, CamUtilities and Iris via reflection; no Mixin, no extra dependencies. Client-only, MIT licensed.
 
 ```bash
 ./gradlew build   # requires JDK 21
@@ -197,14 +206,14 @@ Soft-compatible with Sodium, EntityCulling and CamUtilities via reflection; no M
 **标准方式**（需要能访问 `maven.neoforged.net`）：
 
 ```bash
-./gradlew build        # 产物在 build/libs/f4hud-1.1.8.jar
+./gradlew build        # 产物在 build/libs/f4hud-<version>.jar
 ```
 
 **离线方式**（国内网络下 maven.neoforged.net 常常超时；直接用本机已装好的 Minecraft/NeoForge jar 当 classpath）：
 
 ```bash
 python build_offline.py [--libs <libraries 目录>] [--jdk <JDK21 目录>]
-# 产物在 dist/f4hud-1.1.8-offline.jar
+# 产物在 dist/f4hud-<version>-offline.jar
 ```
 
 默认 `--libs` 指向 PCL 的 `.minecraft\libraries`，需要 `net/minecraft/client/1.21.1-*/*-srg.jar`、`net/neoforged/neoforge/21.1.265/*-universal.jar` 以及 joml / slf4j / lwjgl 等依赖；缺哪个就补哪个版本的 jar 升级 `gradle.properties` 里的 `neo_version`。
