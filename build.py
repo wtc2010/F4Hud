@@ -16,6 +16,8 @@ VERSION_ID = 'F4模组测试'
 JDK = r'C:\Users\seewo\Doubao\chats\2026-10-23\new-chat-1\jdk21\jdk-21.0.13+9'
 JAVAC = os.path.join(JDK, 'bin', 'javac.exe')
 
+TOML_ENTRY = 'META-INF/neoforge.mods.toml'
+
 CLIENT_REL = r'net\minecraft\client\1.21.1-20240808.144430\client-1.21.1-20240808.144430-srg.jar'
 NEOFORGE_REL = r'net\neoforged\neoforge\21.1.265\neoforge-21.1.265-universal.jar'
 
@@ -97,7 +99,7 @@ def classpath(root):
 
 def read_version():
     toml = os.path.join(ROOT, 'src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml')
-    with open(toml, encoding='utf-8') as f:
+    with open(toml, encoding='utf-8-sig') as f:
         txt = f.read()
     m = re.search(r'version\s*=\s*"([^"]+)"', txt)
     return m.group(1) if m else '0.0.0'
@@ -177,8 +179,21 @@ def main():
         manifest = 'Manifest-Version: 1.0\r\n\r\n'
         z.writestr('META-INF/MANIFEST.MF', manifest.encode('utf-8'))
         for name, p in entries:
-            z.write(p, name)
+            if name == TOML_ENTRY:
+                # FML 的 TOML 解析器不认 UTF-8 BOM，会报
+                # "File mods\\xxx.jar is not a valid mod file"，所以这里强制去 BOM。
+                with open(p, 'rb') as fh:
+                    raw = fh.read()
+                z.writestr(name, raw.decode('utf-8-sig').encode('utf-8'))
+            else:
+                z.write(p, name)
     print('JAR_WRITTEN=%s size=%d entries=%d' % (jar_path, os.path.getsize(jar_path), len(entries)))
+    with zipfile.ZipFile(jar_path) as z:
+        head = z.read(TOML_ENTRY)[:16]
+    print('TOML_HEAD=%r bom=%s' % (head, head.startswith(b'\xef\xbb\xbf')))
+    if head.startswith(b'\xef\xbb\xbf'):
+        print('ERROR: neoforge.mods.toml 仍带 BOM，FML 会拒绝加载')
+        sys.exit(1)
 
 
 main()

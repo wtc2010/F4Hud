@@ -1,4 +1,4 @@
-﻿# F4Hud 1.1.10 —— 基于 Vantage / CamUtilities 的参考改造
+# F4Hud 1.1.10 —— 基于 Vantage / CamUtilities 的参考改造
 
 ## 这是什么
 
@@ -154,9 +154,22 @@ python build.py --deps-only  # 强制只用缓存，验证「拔了 U 盘也能�
 
 1. classpath 来源按顺序判定：`G:\...\versions\F4模组测试\F4模组测试.json` 存在 → 直连实例；否则 → `.deps/`（`--sync-deps` 从实例拷来的冻结快照，108 个 jar + 两个关键 jar，共 91.9 MB，已在 `.gitignore` 里）；
 2. 用 `jdk-21.0.13` 的 javac（`--release 21`）编译，找不到就退回 PATH 里的 `javac`；
-3. 打包 `dist/f4hud-<version>.jar`，版本号取自 `neoforge.mods.toml`。
+3. 打包 `dist/f4hud-<version>.jar`，版本号取自 `neoforge.mods.toml`；打包时会把 `neoforge.mods.toml` 的 UTF-8 BOM 去掉，打完再读回来核对一次 `TOML_HEAD`。
 
 （JDK 路径在 build.py 顶部的 `JDK` 常量里，需要时改成自己的 JDK 21 即可。`python` 必须是真 Python，别用 WindowsApps 那个 store stub，否则报 `EXIT=9009`。）
+
+### 坑：`neoforge.mods.toml` 不能带 BOM
+
+FML 4.0.45 的 TOML 解析器不认开头的 `EF BB BF`。带 BOM 的 jar 进游戏会直接死在预加载阶段：
+
+```
+[Render thread/FATAL] [net.neoforged.fml.ModLoader/CORE]:
+Error during pre-loading phase: File mods\f4hud-1.1.10.jar is not a valid mod file
+```
+
+debug.log 里对应的线索是 `Found META-INF/neoforge.mods.toml mod of type null` —— `modLoader` 键被 BOM 吃掉了，所以读不出 loader 类型。
+
+1.1.10 第一次就是这么挂的：改版本号时用 PowerShell 的 `Set-Content -Encoding UTF8` 重写了 toml，PS 5.1 会自动加 BOM。**以后改 toml 用无 BOM 的方式写**（`[System.IO.File]::WriteAllText($p, $t, (New-Object System.Text.UTF8Encoding($false)))`，或直接用编辑工具），build.py 里那层兜底只保证打进 jar 的那份干净，源码文件还是会带着 BOM 进 git。
 
 ## 发版流程
 
