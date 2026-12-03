@@ -36,6 +36,8 @@ public class HudOverlay {
                 mc.setScreen(new F4HudConfigScreen(null));
             }
         }
+        // 把冻结位姿交给单人存档的服务端：它会像对待另一名玩家那样，把机位那一带的区块加载并推过来。
+        PipRenderer.publishRemoteView();
     }
 
     /** F7：把小窗的视角重新对齐到你现在的视角，并立刻重画。 */

@@ -18,6 +18,8 @@ public final class PipState {
     public static float camPitch;
     /** 是否已经捕获过位姿。 */
     public static boolean poseCaptured = false;
+    /** 捕获位姿时所在的维度（ResourceLocation 字符串），单人真·独立镜头用它决定去哪加载区块。 */
+    public static String camDimension = "";
 
     private PipState() {
     }
@@ -29,10 +31,13 @@ public final class PipState {
         camYaw = yaw;
         camPitch = pitch;
         poseCaptured = true;
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        camDimension = mc.level == null ? "" : mc.level.dimension().location().toString();
     }
 
     public static void deactivate() {
         active = false;
         poseCaptured = false;
+        camDimension = "";
     }
 }

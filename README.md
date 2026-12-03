@@ -1,10 +1,10 @@
-# F4Hud 1.1.10 —— 基于 Vantage / CamUtilities 的参考改造
+# F4Hud 1.1.11 —— 基于 Vantage / CamUtilities 的参考改造
 
 ## 这是什么
 
 本目录是从 `f4hud-1.0.5.jar` 反解出来、并参考 `新建文件夹` 里的两个模组
 （**Vantage**：客户端 HUD/设置界面；**CamUtilities**：相机缩放 / 分离相机 / 自定义视角）
-重写后的 F4Hud 源码工程，产物在 `dist/`，最新到 `dist/f4hud-1.1.10.jar`。
+重写后的 F4Hud 源码工程，产物在 `dist/`，最新到 `dist/f4hud-1.1.11.jar`。
 
 > **1.1.9 的源码当时没回收**（只把成品拷进了整合包 `机械动力：航空学/mods/f4hud-1.1.9.jar`），
 > 下面那条 1.1.9 记录是拿 `f4hud-1.1.8.jar` 与该 jar 逐类对比常量池 + javap 反汇编还原的。
@@ -24,6 +24,20 @@
 | 8 | 渲染路径改为 CPU 回读 + DynamicTexture + 原版 blit | 不再把 FBO 纹理直接绑给自定义材质（那是最容易全黑的写法），改成“读回像素 → 上传 DynamicTexture → 原版 `GuiGraphics.blit`”。 |
 
 ## 版本记录
+
+- **1.1.11（关键：单人存档里小窗变成「另一名玩家」那样的真·独立镜头；联机退回 1.1.9 的冻帧）**
+  - 现象（你的反馈）：1.1.10 的「把机位夹到最近的可渲染处」不对味——「不是让镜头卡在范围外，而是让镜头跟另外一位玩家一样有独立的，唯一一个区别是窗口像旁观模式的」。
+  - 根因：客户端区块加载中心**永远是玩家自己**（服务端按玩家位置算跟踪范围、只发那一片区块），所以原版 `LevelRenderer.setupRender` 里 `viewArea.repositionCamera(playerX, playerZ)` 只给玩家周围建区块网格；而 Sodium 是按**传进去的 Camera** 建地形的（`LevelRendererMixin.setupRender → SodiumWorldRenderer.setupTerrain(camera, …)`）。要让小窗像第二名玩家，就得有人把机位那一带的区块真的加载并推给客户端。
+  - 修法一（服务端，单人存档）：`HudOverlay` 每 tick 调 `PipRenderer.publishRemoteView()`，把冻结位姿（含维度、`REMOTE_VIEW_RADIUS = 12`）写进 `RemoteViewState`；`RemoteViewStreamer` 在 `ServerTickEvent.Post` 里给机位那一带加 `TicketType.PLAYER` 区域票据（半径 0 → 等级 33，只加载不 tick；机位区块额外加半径 2 的票据，让那里的实体也跑），再用 `ClientboundLevelChunkWithLightPacket` 每 tick 限量（3 个）推给客户端——等于服务端把这台「摄像机」当成了第二名玩家。
+  - 修法二（客户端接收）：mixin `ClientChunkCache.replaceWithPacketData`（HEAD）拦下视野外的区块，自己 `new LevelChunk(level, pos)` + `replaceWithPacketData` 解析后塞进 `RemoteChunks` 旁路表，调 `level.onChunkLoaded(pos)` 再返回；`getChunk` 只对 `ChunkStatus.FULL` 查旁路表；`drop` 同步清理。装了 Sodium 还要显式调它的 `ChunkTracker.onChunkStatusAdded(x, z, 1)` / `onChunkStatusRemoved(x, z, 3)`（`SodiumChunks`），否则 Sodium 不会给这些区块建 section。
+  - 修法三（渲染判定）：`poseIsFar` 仍用 `max(48, renderDistance×16 − 32)` 判断机位在不在你的视野外；只要「单人 + 装了 Sodium」就**按原机位、原朝向**渲染（`canRenderFar`），不再往近处夹；不满足（联机 / 没 Sodium）就完全回到 1.1.9——保留最后一帧 + 顶部橙字角标 `f4hud.hint.out_of_range`。
+  - 日志（进出边界、开始/停止推流各一次，不刷屏）：
+    - `[F4Hud] PiP pose is 5200.0 blocks away from the player; streaming that area (singleplayer, render distance 12 chunks)`
+    - `[F4Hud] remote view: streaming the fixed camera area around chunk (325, 325)`
+    - `[F4Hud] remote view: 300/300 chunks streamed around chunk (325, 325)`
+    - `[F4Hud] remote view: stopped streaming 300 chunks`
+  - 已知限制：远距独立镜头只在**单人存档 + Sodium** 下成立（联机时区块在别人服务器上推不过来；不装 Sodium 时原版渲染器的区块网格以玩家为中心，远处没 section 可画）；推流半径 12 区块、每 tick 最多 3 个，走远后要几秒补齐；机位区块有半径 2 的区域票据，会带来少量实体 tick 开销。
+  - **未真机验证**（你说不用进游戏验证）：`python build.py` 编译通过；mixin 目标方法签名/描述符按 `client-1.21.1-20240808.144430-srg.jar` 校过（`getChunk` 的 `ChunkStatus` 在 `net.minecraft.world.level.chunk.status` 包下）。
 
 - **1.1.10（关键：R 键真的能刷新了；越界不再冻结，而是把机位夹到可渲染边界继续出图）**
   - 现象（你的反馈）：「按 R 不刷新啊，另外能不能让窗口也像玩家一样，超出这个区块后，还能染？」
@@ -131,6 +145,7 @@
 - 以上都是 1.1.4 及更早的真机结果。**1.1.5 / 1.1.6 未进游戏验证**（1.1.7 只是加图标）（按要求），Iris 通道的结论来自字节码分析与崩溃栈回溯，不是实测。
 - **1.1.9 唯一一次真机记录**（`F4模组测试`，2026-11-30 18:49:05）：`PiP pose is 8595.4 blocks away from the player (render distance 12 chunks); keeping the last frame` —— 越界分支触发过，但没有 `PiP view refreshed`，说明刷新键当时一次没按到。
 - **1.1.10 未进游戏验证**：只做到 `python build.py` 编译通过 + javap 确认 `REFRESH_ALT`（id 82 = R）已注册、`clampPoseToRenderRange` / `liftOutOfSolid` / `drawOutOfRangeBadge` 已进字节码。进游戏要点：按 R 应出现 `[F4Hud] PiP view refreshed from the current camera`；`/tp 5000 5000 5000` 应出现 `clamping the camera to 160 blocks`，且小窗仍有画面 + 顶部橙字角标。
+- **1.1.11 未进游戏验证**（按要求）：`python build.py --deps-only` 编译通过、jar 31 个条目、`f4hud.mixins.json` 已打进包、`neoforge.mods.toml` 无 BOM；mixin 曾在真机启动时报告过两次错误（`ChunkStatus` 描述符旧包名、`ChunkCacheAccess` 在 mixin 包内被直接引用），都已修掉，但最终这版没有进世界跑过。
 
 ## 目录
 
@@ -139,7 +154,7 @@ f4hud/
   src/main/java/com/example/f4hud/...   源码
   src/main/resources/...                资源（neoforge.mods.toml / lang）
   build.py                              构建脚本（javac + 打 jar）
-  dist/f4hud-1.1.10.jar                 构建产物（本目录最新；1.1.9 只有整合包里的 jar）
+  dist/f4hud-1.1.11.jar                 构建产物（本目录最新；1.1.9 只有整合包里的 jar）
   backups/                              旧版本 jar 副本（工作区备份，原 mods 目录里的备份已被清掉）
   screenshots/                          真机验证截图
 ```

@@ -1,6 +1,7 @@
 package com.example.f4hud.client;
 
 import com.example.f4hud.F4HudMod;
+import com.example.f4hud.shared.RemoteViewState;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.NativeImage;
@@ -64,14 +65,15 @@ public final class PipRenderer {
     private static boolean pendingCopyCapture;
     private static long lastFrameMillis;
 
-    /** 冻结位姿已经超出客户端能渲染的范围（区块永远围绕「玩家」加载，不是围绕小窗相机）。
-     *  此时仍用原始朝向渲染，但机位被夹到可渲染边界上（见 clampPoseToRenderRange），
-     *  免得画出一片没有区块的空天空。 */
+    /** 冻结位姿已经超出「玩家自己区块视野」能渲染的范围。只有联机 / 没装 Sodium 时才会保持为 true
+     *  （那时拿不到远处区块，只能保留最后一帧并角标提示）。 */
     private static boolean poseOutOfRange;
-    /** 小窗机位到玩家的格数（越界时即被夹之前的值，用于提示/日志）。 */
+    /** 小窗机位到玩家的格数（越界时即用于日志/提示的值）。 */
     private static double poseOutOfRangeBlocks;
-    /** 当前可渲染半径（格），即机位被夹到的距离。 */
+    /** 当前本地可渲染半径（格），只用于日志。 */
     private static double poseRangeLimit;
+    /** 远处机位正在由服务端流送区块、按原位姿正常渲染中（只用来打一次日志）。 */
+    private static boolean poseFarStreaming;
 
     /** 上一次检查到的「是否装有 Iris」：装的瞬间切到 GUI 阶段通道并重画。 */
     private static boolean lastIrisLoaded;
@@ -83,6 +85,8 @@ public final class PipRenderer {
 
     /** 按 F4 后的“预热”期：这期间每帧都重画，等 Sodium/区块网格准备完再定格，避免小窗里出现半张黑图。 */
     private static final long WARMUP_MS = 800L;
+    /** 小窗独立镜头在服务端要加载/推送的区块半径（单人才生效）。 */
+    private static final int REMOTE_VIEW_RADIUS = 12;
     private static final long WARMUP_MAX_MS = 3000L;
     private static long warmupStartMillis = -1L;
     private static long warmupUntilMillis;
@@ -120,6 +124,7 @@ public final class PipRenderer {
         shaderLiveRetryAt = 0L;
         poseOutOfRange = false;
         poseOutOfRangeBlocks = 0.0;
+        poseFarStreaming = false;
         // 冻结模式走 AFTER_LEVEL 的拷贝；装 Iris 时那条通道根本不会跑，交给 GUI 阶段的照片快照
         pendingCopyCapture = !F4HudConfig.get().live && !irisMode();
         long now = System.currentTimeMillis();
@@ -127,75 +132,44 @@ public final class PipRenderer {
         warmupUntilMillis = now + WARMUP_MS;
     }
 
-    /** 小窗相机的可渲染边界：客户端只加载「玩家周围」renderDistance 个区块（服务端按玩家位置发区块，
-     *  与模组无关），所以能真正画出来的半径 ≈ renderDistance × 16 格，再留 32 格边缘余量
-     *  （那边区块虽已加载，但网格常常还没建好）。
-     *
-     *  超出时**不改用玩家画面**：把机位沿「玩家眼睛 → 原机位」方向等比缩到边界上，朝向保持不变，
-     *  于是小窗还是它自己的机位、还是看原来的方向，只是站得近了一点 —— 画面不会变成空天空。
-     *  回到范围内立刻恢复原始机位。 */
-    private static Vec3 clampPoseToRenderRange(Minecraft mc, float partialTick,
-                                               double camX, double camY, double camZ) {
+    /** 小窗机位到玩家的距离，以及「玩家自己的区块视野」能覆盖的半径（格）。
+     *  这里只做本地估算（renderDistance × 16 − 32，再留 48 格下限）；真正能不能画远处由 canRenderFar 决定。 */
+    private static boolean poseIsFar(Minecraft mc, float partialTick, double camX, double camY, double camZ) {
         if (mc.player == null) {
-            return new Vec3(camX, camY, camZ);
+            return false;
         }
         Vec3 eye = mc.player.getEyePosition(partialTick);
-        double dx = camX - eye.x;
-        double dy = camY - eye.y;
-        double dz = camZ - eye.z;
-        double distSqr = dx * dx + dy * dy + dz * dz;
+        double distSqr = eye.distanceToSqr(camX, camY, camZ);
         int rd = Math.max(4, mc.options.renderDistance().get());
         double limit = Math.max(48.0, rd * 16.0 - 32.0);
         poseRangeLimit = limit;
         poseOutOfRangeBlocks = Math.round(Math.sqrt(distSqr) * 10.0) / 10.0;
-        boolean out = distSqr > limit * limit && !Boolean.getBoolean("f4hud.debugIgnoreRange");
-        if (out != poseOutOfRange) {
-            poseOutOfRange = out;
-            shaderLiveBroken = false;
-            shaderLiveAttempts = 0;
-            shaderLiveRetryAt = 0L;
-            if (out) {
-                F4HudMod.LOGGER.info("[F4Hud] PiP pose is {} blocks away from the player (render distance {} chunks);"
-                                + " clamping the camera to {} blocks so the window stays renderable",
-                        poseOutOfRangeBlocks, rd, Math.round(limit));
-            } else {
-                F4HudMod.LOGGER.info("[F4Hud] PiP pose back inside render distance ({} blocks, limit {});"
-                        + " rendering from the original pose again", poseOutOfRangeBlocks, Math.round(limit));
-            }
-        }
-        if (!out) {
-            return new Vec3(camX, camY, camZ);
-        }
-        double scale = limit / Math.sqrt(distSqr);
-        double cx = eye.x + dx * scale;
-        double cy = eye.y + dy * scale;
-        double cz = eye.z + dz * scale;
-        return new Vec3(cx, liftOutOfSolid(mc, cx, cy, cz), cz);
+        return distSqr > limit * limit && !Boolean.getBoolean("f4hud.debugIgnoreRange");
     }
 
-    /** 夹出来的机位可能正好落进山体/地板里（画面上就是一片石头）：往上顶到不卡方块的高度。 */
-    private static double liftOutOfSolid(Minecraft mc, double x, double y, double z) {
-        if (mc.level == null) {
-            return y;
-        }
-        try {
-            double floor = Math.max(mc.level.getMinBuildHeight(), y - 32.0);
-            double ceiling = y + 48.0;
-            double probe = floor;
-            while (probe <= ceiling) {
-                BlockPos pos = BlockPos.containing(x, probe, z);
-                if (mc.level.hasChunkAt(pos)
-                        && mc.level.getBlockState(pos).isAir()
-                        && mc.level.getBlockState(pos.above()).isAir()) {
-                    return probe;
-                }
-                probe += 1.0;
-            }
-        } catch (Throwable ignored) {
-            // 取不到世界数据时保持原位，最多是那一帧画面埋在方块里
-        }
-        return y;
+    /** 远处机位能不能真的被画出来：
+     *  ① 单人存档——远处区块由同一 JVM 的服务端按 RemoteViewStreamer 推过来（联机时服务端在别人机器上）；
+     *  ② 必须有 Sodium——原版 LevelRenderer 的区块网格永远以玩家为中心（setupRender 用的是 mc.player 的 X/Z），
+     *     而 Sodium 的 setupTerrain 用的是我们传进去的 Camera，才能按小窗机位建地形。
+     *  两条不满足就退回 1.1.9 的行为：保留最后一帧 + 角标。 */
+    private static boolean canRenderFar(Minecraft mc) {
+        return mc.hasSingleplayerServer() && SodiumChunks.available();
     }
+
+    /** 把当前冻结位姿写进共享状态：单人存档的服务端会把那一带的区块当成「另一名玩家」加载并推过来。
+     *  窗口关闭 / 位姿没捕获 / 联机时清空，服务端那边会自动撤票。 */
+    public static void publishRemoteView() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!PipState.active || !PipState.poseCaptured || mc.level == null || mc.player == null
+                || PipState.camDimension.isEmpty() || !mc.hasSingleplayerServer()) {
+            RemoteViewState.clear();
+            return;
+        }
+        RemoteViewState.update(new RemoteViewState.View(true, PipState.camDimension,
+                PipState.camX, PipState.camY, PipState.camZ, PipState.camYaw, PipState.camPitch,
+                REMOTE_VIEW_RADIUS));
+    }
+
 
     @SubscribeEvent
     public static void onRenderLevelStage(RenderLevelStageEvent event) {
@@ -423,12 +397,40 @@ public final class PipRenderer {
             camPitch = mainCamera.getXRot();
         }
 
-        // 机位在可渲染范围外时沿原方向夹到边界上（朝向不变）：小窗仍用它自己的机位看原来的方向，
-        // 而不是改成播放玩家的画面；回到范围内自动恢复原始机位。
-        Vec3 clamped = clampPoseToRenderRange(mc, partialTick, camX, camY, camZ);
-        camX = clamped.x;
-        camY = clamped.y;
-        camZ = clamped.z;
+        // 机位在你自己的区块视野之外时：
+        //   单人存档 + Sodium → 服务端已经把机位那一带的区块当成「另一名玩家」推过来了（RemoteViewStreamer），
+        //                        照原样从固定机位渲染，这就是真·独立镜头；
+        //   联机 / 没装 Sodium → 远处区块拿不到（原版渲染器只按玩家位置建区块网格），保留最后一帧并角标提示。
+        if (PipState.poseCaptured) {
+            boolean far = poseIsFar(mc, partialTick, camX, camY, camZ);
+            int rd = Math.max(4, mc.options.renderDistance().get());
+            if (far && !canRenderFar(mc)) {
+                if (!poseOutOfRange) {
+                    poseOutOfRange = true;
+                    poseFarStreaming = false;
+                    shaderLiveBroken = false;
+                    shaderLiveAttempts = 0;
+                    shaderLiveRetryAt = 0L;
+                    F4HudMod.LOGGER.info("[F4Hud] PiP pose is {} blocks away from the player (render distance {} chunks);"
+                                    + " far chunks are only streamed in singleplayer with Sodium, keeping the last frame",
+                            poseOutOfRangeBlocks, rd);
+                }
+                return;
+            }
+            if (!far) {
+                if (poseOutOfRange || poseFarStreaming) {
+                    F4HudMod.LOGGER.info("[F4Hud] PiP pose back inside render distance ({} blocks, limit {});"
+                            + " rendering from the original pose again", poseOutOfRangeBlocks, Math.round(poseRangeLimit));
+                }
+                poseOutOfRange = false;
+                poseFarStreaming = false;
+            } else if (!poseFarStreaming) {
+                poseFarStreaming = true;
+                poseOutOfRange = false;
+                F4HudMod.LOGGER.info("[F4Hud] PiP pose is {} blocks away from the player; streaming that area"
+                                + " (singleplayer, render distance {} chunks)", poseOutOfRangeBlocks, rd);
+            }
+        }
 
         RenderTarget mainTarget = mc.getMainRenderTarget();
         // 主画面被我们清屏后如果渲染中途抛异常，必须保证主画面被还原，否则这一帧的 GUI/世界会花掉
