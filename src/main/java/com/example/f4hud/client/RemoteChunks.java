@@ -17,6 +17,8 @@ public final class RemoteChunks {
 
     private static ClientLevel owner;
     private static final Long2ObjectMap<LevelChunk> CHUNKS = new Long2ObjectOpenHashMap<>();
+    private static int putCount;
+    private static int dropCount;
 
     private RemoteChunks() {
     }
@@ -35,22 +37,39 @@ public final class RemoteChunks {
 
     public static void put(ClientLevel level, LevelChunk chunk) {
         ensureOwner(level);
-        CHUNKS.put(chunk.getPos().toLong(), chunk);
+        if (CHUNKS.put(chunk.getPos().toLong(), chunk) == null) {
+            putCount++;
+        }
     }
 
     /** 返回 true 表示这个区块确实在旁路表里、并且已经删掉。 */
     public static boolean remove(ClientLevel level, int x, int z) {
         ensureOwner(level);
-        return CHUNKS.remove(chunkKey(x, z)) != null;
+        if (CHUNKS.remove(chunkKey(x, z)) != null) {
+            dropCount++;
+            return true;
+        }
+        return false;
     }
 
     public static int size() {
         return CHUNKS.size();
     }
 
+    /** 诊断用：累计接收 / 丢弃的远处区块数。 */
+    public static int putCount() {
+        return putCount;
+    }
+
+    public static int dropCount() {
+        return dropCount;
+    }
+
     public static void clear() {
         owner = null;
         CHUNKS.clear();
+        putCount = 0;
+        dropCount = 0;
     }
 
     private static long chunkKey(int x, int z) {

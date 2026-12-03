@@ -20,6 +20,9 @@ public final class SodiumChunks {
     private static Method holderGet;
     private static Method addStatus;
     private static Method removeStatus;
+    private static boolean rendererResolved;
+    private static Method rendererInstance;
+    private static Method isSectionReady;
 
     private SodiumChunks() {
     }
@@ -54,8 +57,39 @@ public final class SodiumChunks {
         }
     }
 
-    private static void resolve() {
-        if (resolved) {
+    /** 诊断用：问 Sodium 某个 section 是不是已经有可画的网格。 */
+    public static boolean sectionReady(int sectionX, int sectionY, int sectionZ) {
+        resolveRenderer();
+        if (rendererInstance == null) {
+            return false;
+        }
+        try {
+            Object renderer = rendererInstance.invoke(null);
+            if (renderer == null) {
+                return false;
+            }
+            return (Boolean) isSectionReady.invoke(renderer, sectionX, sectionY, sectionZ);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void resolveRenderer() {
+        if (rendererResolved) {
+            return;
+        }
+        rendererResolved = true;
+        try {
+            Class<?> worldRenderer = Class.forName("net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer");
+            rendererInstance = worldRenderer.getMethod("instanceNullable");
+            isSectionReady = worldRenderer.getMethod("isSectionReady", int.class, int.class, int.class);
+        } catch (Throwable ignored) {
+            rendererInstance = null;
+            isSectionReady = null;
+        }
+    }
+
+    private static void resolve() {        if (resolved) {
             return;
         }
         resolved = true;

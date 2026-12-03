@@ -43,6 +43,8 @@ public final class RemoteViewStreamer {
 
     /** 每 tick 最多加几张票据，避免一次几百个 addRegionTicket 卡主线程。 */
     private static final int TICKETS_PER_TICK = 48;
+    /** 每 tick 最多补发几个区块，交给原版 PlayerChunkSender 排队（它自己还会按批次限流）。 */
+    private static final int PUSH_PER_TICK = 32;
     /** 机位中心这张票据的半径：4 ⇒ 中心区块等级 29，9×9 区块都在方块/实体 tick。 */
     private static final int TICKING_RADIUS = 4;
     /** 半径下限/上限（区块），防止客户端传进来离谱的值。 */
@@ -59,6 +61,9 @@ public final class RemoteViewStreamer {
 
     private static final Set<Long> desired = new HashSet<>();
     private static final Set<Long> ticketed = new HashSet<>();
+    /** 已经交给 PlayerChunkSender 排队的机位区块：原版视图稳定时不会丢，所以只发一次。 */
+    private static final Set<Long> sent = new HashSet<>();
+    private static int lastPushed;
     private static long lastLogMillis;
 
     private RemoteViewStreamer() {
@@ -99,12 +104,14 @@ public final class RemoteViewStreamer {
         }
 
         addTickets(level);
+        pushChunks(level, player);
 
         long now = System.currentTimeMillis();
         if (now - lastLogMillis >= LOG_INTERVAL_MS) {
             lastLogMillis = now;
-            F4HudMod.LOGGER.info("[F4Hud] remote view: {} chunks ticketed around chunk ({}, {}) radius {}",
-                    ticketed.size(), cx, cz, radius);
+            F4HudMod.LOGGER.info("[F4Hud] remote view: {} chunks ticketed, {} sent, {} queued last tick"
+                            + " around chunk ({}, {}) radius {}",
+                    ticketed.size(), sent.size(), lastPushed, cx, cz, radius);
         }
     }
 
@@ -117,6 +124,8 @@ public final class RemoteViewStreamer {
         radius = wantedRadius;
         desired.clear();
         ticketed.clear();
+        sent.clear();
+        lastPushed = 0;
         for (int dx = -wantedRadius; dx <= wantedRadius; dx++) {
             for (int dz = -wantedRadius; dz <= wantedRadius; dz++) {
                 if (dx * dx + dz * dz > wantedRadius * wantedRadius) {
@@ -149,6 +158,46 @@ public final class RemoteViewStreamer {
             level.getChunkSource().addRegionTicket(TicketType.PLAYER, pos, 0, pos);
             added++;
         }
+    }
+
+    /**
+     * 1.1.14 的核心：主动把机位那一片已经加载好的区块塞进 {@code PlayerChunkSender} 的待发队列。
+     *
+     * <p>1.1.13 的日志证明只靠原版 {@code ChunkMap.onChunkReadyToSend} 不够：视图切换的那一刻机位
+     * 区块往往还没读出来（{@code getChunkToSend} 返回 null），之后它们从「未就绪」变成「就绪」时
+     * 并不会再走一遍补发，于是客户端从头到尾只拿到自己视野内那 100 来个区块，远处永远是天空。
+     * 这里每 tick 扫一遍机位圆，把「已加载 且 玩家自己视野没覆盖 且 没排过队」的区块补上，
+     * 剩下的限流/批量由原版 {@code PlayerChunkSender.sendNextChunks} 负责。
+     */
+    private static void pushChunks(ServerLevel level, ServerPlayer player) {
+        int pushed = 0;
+        for (long key : desired) {
+            if (pushed >= PUSH_PER_TICK) {
+                break;
+            }
+            if (sent.contains(key)) {
+                continue;
+            }
+            ChunkPos pos = new ChunkPos(key);
+            if (CameraTracking.playerCovers(player, pos.x, pos.z)) {
+                // 玩家自己视野里的区块由原版负责，不去重复推送
+                sent.add(key);
+                continue;
+            }
+            if (player.connection.chunkSender.isPending(key)) {
+                sent.add(key);
+                continue;
+            }
+            var chunk = level.getChunkSource().getChunkNow(pos.x, pos.z);
+            if (chunk == null) {
+                // 还没读出来，下一 tick 再试
+                continue;
+            }
+            player.connection.chunkSender.markChunkPendingToSend(chunk);
+            sent.add(key);
+            pushed++;
+        }
+        lastPushed = pushed;
     }
 
     /** 关窗 / 换维度 / 退出世界：撤票并把区块视图收回原版。 */
@@ -196,6 +245,8 @@ public final class RemoteViewStreamer {
         tickingTicket = false;
         desired.clear();
         ticketed.clear();
+        sent.clear();
+        lastPushed = 0;
     }
 
     private static ResourceKey<net.minecraft.world.level.Level> levelKey(String dimensionId) {

@@ -25,6 +25,7 @@ public final class CameraTracking {
 
     private static final int MIN_RADIUS = 2;
     private static final int MAX_RADIUS = 32;
+    private static long lastLogMillis;
 
     private CameraTracking() {
     }
@@ -89,12 +90,15 @@ public final class CameraTracking {
         if (wantedCenter != null && !wantedCenter.equals(centerOf(current))) {
             player.connection.send(new ClientboundSetChunkCacheCenterPacket(wantedCenter.x, wantedCenter.z));
         }
+        int[] pushed = {0};
+        int[] dropped = {0};
         // 新出现的区块：交给原版 PlayerChunkSender，按批次发（内存连接会走快速路径）
         wanted.forEach(pos -> {
             if (!current.contains(pos.x, pos.z)) {
                 LevelChunk chunk = chunkMap.getChunkToSend(pos.toLong());
                 if (chunk != null) {
                     player.connection.chunkSender.markChunkPendingToSend(chunk);
+                    pushed[0]++;
                 }
             }
         });
@@ -102,9 +106,30 @@ public final class CameraTracking {
         current.forEach(pos -> {
             if (!wanted.contains(pos.x, pos.z)) {
                 player.connection.chunkSender.dropChunk(player, pos);
+                dropped[0]++;
             }
         });
         player.setChunkTrackingView(wanted);
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastLogMillis > 5000L) {
+            lastLogMillis = nowMs;
+            F4HudMod.LOGGER.info("[F4Hud] chunk view installed: {}, player at chunk ({}, {}), pushed={}, dropped={}",
+                    wanted, player.chunkPosition().x, player.chunkPosition().z, pushed[0], dropped[0]);
+        }
+    }
+
+    /**
+     * 这个区块是不是本来就在玩家自己的视野里（原版会负责收发）。
+     *
+     * <p>流送器用它跳过玩家身边那些区块，避免重复推送。
+     */
+    public static boolean playerCovers(ServerPlayer player, int x, int z) {
+        ChunkTrackingView view = player.getChunkTrackingView();
+        if (view instanceof CameraTrackingView camera) {
+            return ChunkTrackingView.isWithinDistance(
+                    camera.playerCenter().x, camera.playerCenter().z, camera.playerRadius(), x, z, false);
+        }
+        return view.contains(x, z);
     }
 
     private static ChunkPos centerOf(ChunkTrackingView view) {

@@ -14,8 +14,10 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -96,6 +98,8 @@ public final class PipRenderer {
     private static java.lang.reflect.Method sodiumTerrainCompleteMethod;
 
     private static long lastDebugMillis;
+    /** 远处机位的诊断日志节流（1.1.13 起；确认远处区块到底有没有到客户端）。 */
+    private static long lastFarProbeMillis;
 
     private static Method methodSetPosition;
     private static Method methodSetRotation;
@@ -168,6 +172,30 @@ public final class PipRenderer {
         RemoteViewState.update(new RemoteViewState.View(true, PipState.camDimension,
                 PipState.camX, PipState.camY, PipState.camZ, PipState.camYaw, PipState.camPitch,
                 REMOTE_VIEW_RADIUS));
+    }
+
+    /** 诊断（每 2 秒一次，只在远处机位时打）：远处区块到底有没有到客户端、Sodium 有没有把它当成可画的 section。 */
+    private static void logFarProbe(Minecraft mc, double camX, double camY, double camZ) {
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastFarProbeMillis < 2000L) {
+            return;
+        }
+        lastFarProbeMillis = nowMs;
+        try {
+            int cx = SectionPos.blockToSectionCoord(camX);
+            int cz = SectionPos.blockToSectionCoord(camZ);
+            int cy = SectionPos.blockToSectionCoord(camY);
+            boolean loaded = mc.level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false) != null;
+            F4HudMod.LOGGER.info("[F4Hud] far probe: {} blocks from player, chunkAtCam=({}, {}) loaded={},"
+                            + " sectionReady={}, blockAtCam={}, remoteChunks={} (accepted={}, dropped={}),"
+                            + " clientChunks={}, playerChunk={}",
+                    poseOutOfRangeBlocks, cx, cz, loaded, SodiumChunks.sectionReady(cx, cy, cz),
+                    mc.level.getBlockState(BlockPos.containing(camX, camY, camZ)),
+                    RemoteChunks.size(), RemoteChunks.putCount(), RemoteChunks.dropCount(),
+                    mc.level.getChunkSource().getLoadedChunksCount(), mc.player.chunkPosition());
+        } catch (Throwable t) {
+            F4HudMod.LOGGER.warn("[F4Hud] far probe failed", t);
+        }
     }
 
 
@@ -429,6 +457,9 @@ public final class PipRenderer {
                 poseOutOfRange = false;
                 F4HudMod.LOGGER.info("[F4Hud] PiP pose is {} blocks away from the player; streaming that area"
                                 + " (singleplayer, render distance {} chunks)", poseOutOfRangeBlocks, rd);
+            }
+            if (poseFarStreaming) {
+                logFarProbe(mc, camX, camY, camZ);
             }
         }
 
