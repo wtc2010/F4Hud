@@ -19,7 +19,18 @@ public final class RemoteViewState {
                        float yaw, float pitch, int radius) {
     }
 
+    private static final long[] EMPTY = new long[0];
+
     private static volatile View current = new View(false, "", 0.0D, 0.0D, 0.0D, 0.0F, 0.0F, 0);
+
+    /**
+     * 1.1.15：客户端每秒报一次「机位那一片里我手上还没有的区块」（{@code ChunkPos.toLong()}）。
+     *
+     * <p>服务端照着这份清单补发。为什么不让服务端自己记账：客户端的 {@code ClientChunkCache}
+     * 会随渲染距离变化重建存储、Sodium 也会自己丢区块，服务端无从得知；让客户端说话，
+     * 丢多少补多少，不用维护「已发送」集合。
+     */
+    private static volatile long[] missing = EMPTY;
 
     private RemoteViewState() {
     }
@@ -38,10 +49,25 @@ public final class RemoteViewState {
     }
 
     public static void clear() {
-        View old = current;
-        if (!old.active()) {
+        if (!current.active()) {
             return;
         }
         current = new View(false, "", 0.0D, 0.0D, 0.0D, 0.0F, 0.0F, 0);
+        missing = EMPTY;
+    }
+
+    /** 客户端报上来的「还缺哪些区块」快照（只读，服务端每次 tick 读一遍）。 */
+    public static long[] missing() {
+        return missing;
+    }
+
+    public static void publishMissing(long[] keys) {
+        missing = keys;
+    }
+
+    public static void clearMissing() {
+        if (missing.length != 0) {
+            missing = EMPTY;
+        }
     }
 }

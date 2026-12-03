@@ -17,6 +17,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
@@ -100,6 +101,7 @@ public final class PipRenderer {
     private static long lastDebugMillis;
     /** 远处机位的诊断日志节流（1.1.13 起；确认远处区块到底有没有到客户端）。 */
     private static long lastFarProbeMillis;
+    private static long lastMissingMillis;
 
     private static Method methodSetPosition;
     private static Method methodSetRotation;
@@ -172,6 +174,57 @@ public final class PipRenderer {
         RemoteViewState.update(new RemoteViewState.View(true, PipState.camDimension,
                 PipState.camX, PipState.camY, PipState.camZ, PipState.camYaw, PipState.camPitch,
                 REMOTE_VIEW_RADIUS));
+        publishMissingChunks(mc);
+    }
+
+    /**
+     * 1.1.15：每秒报一次「机位那一片我还没有的区块」。
+     *
+     * <p>1.1.14 的教训：服务端以为推过了、客户端其实早就丢了（渲染距离一改，{@code ClientChunkCache}
+     * 会重建存储并把范围外的区块扔掉，服务端毫不知情），所以永远补不回来。这里以客户端的实际库存为准，
+     * 缺多少报多少，服务端照着补。
+     */
+    private static void publishMissingChunks(Minecraft mc) {
+        long now = System.currentTimeMillis();
+        if (now - lastMissingMillis < 1000L) {
+            return;
+        }
+        lastMissingMillis = now;
+        try {
+            var source = mc.level.getChunkSource();
+            int cx = SectionPos.blockToSectionCoord(PipState.camX);
+            int cz = SectionPos.blockToSectionCoord(PipState.camZ);
+            int ownRadius = Math.max(1, mc.options.renderDistance().get());
+            int ownX = mc.player.chunkPosition().x;
+            int ownZ = mc.player.chunkPosition().z;
+            long[] buffer = new long[REMOTE_VIEW_RADIUS * 4 * REMOTE_VIEW_RADIUS];
+            int count = 0;
+            for (int dx = -REMOTE_VIEW_RADIUS; dx <= REMOTE_VIEW_RADIUS; dx++) {
+                for (int dz = -REMOTE_VIEW_RADIUS; dz <= REMOTE_VIEW_RADIUS; dz++) {
+                    if (dx * dx + dz * dz > REMOTE_VIEW_RADIUS * REMOTE_VIEW_RADIUS) {
+                        continue;
+                    }
+                    int x = cx + dx;
+                    int z = cz + dz;
+                    if (Math.abs(x - ownX) <= ownRadius && Math.abs(z - ownZ) <= ownRadius) {
+                        // 玩家自己视野里的区块由原版负责收发
+                        continue;
+                    }
+                    if (source.getChunk(x, z, ChunkStatus.FULL, false) != null) {
+                        continue;
+                    }
+                    if (count == buffer.length) {
+                        break;
+                    }
+                    buffer[count++] = ChunkPos.asLong(x, z);
+                }
+            }
+            long[] keys = count == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, count);
+            RemoteViewState.publishMissing(keys);
+        } catch (Throwable t) {
+            RemoteViewState.clearMissing();
+            F4HudMod.LOGGER.debug("[F4Hud] cannot report missing camera chunks", t);
+        }
     }
 
     /** 诊断（每 2 秒一次，只在远处机位时打）：远处区块到底有没有到客户端、Sodium 有没有把它当成可画的 section。 */

@@ -118,20 +118,6 @@ public final class CameraTracking {
         }
     }
 
-    /**
-     * 这个区块是不是本来就在玩家自己的视野里（原版会负责收发）。
-     *
-     * <p>流送器用它跳过玩家身边那些区块，避免重复推送。
-     */
-    public static boolean playerCovers(ServerPlayer player, int x, int z) {
-        ChunkTrackingView view = player.getChunkTrackingView();
-        if (view instanceof CameraTrackingView camera) {
-            return ChunkTrackingView.isWithinDistance(
-                    camera.playerCenter().x, camera.playerCenter().z, camera.playerRadius(), x, z, false);
-        }
-        return view.contains(x, z);
-    }
-
     private static ChunkPos centerOf(ChunkTrackingView view) {
         if (view instanceof ChunkTrackingView.Positioned positioned) {
             return positioned.center();

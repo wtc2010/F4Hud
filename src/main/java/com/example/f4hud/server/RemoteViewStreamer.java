@@ -61,8 +61,9 @@ public final class RemoteViewStreamer {
 
     private static final Set<Long> desired = new HashSet<>();
     private static final Set<Long> ticketed = new HashSet<>();
-    /** 已经交给 PlayerChunkSender 排队的机位区块：原版视图稳定时不会丢，所以只发一次。 */
-    private static final Set<Long> sent = new HashSet<>();
+    /** 本轮客户端清单里已经入队的区块：清单每秒换一个新数组，换代时清空，避免同一份清单反复入队。 */
+    private static final Set<Long> queuedThisReport = new HashSet<>();
+    private static long[] lastReport;
     private static int lastPushed;
     private static long lastLogMillis;
 
@@ -109,9 +110,9 @@ public final class RemoteViewStreamer {
         long now = System.currentTimeMillis();
         if (now - lastLogMillis >= LOG_INTERVAL_MS) {
             lastLogMillis = now;
-            F4HudMod.LOGGER.info("[F4Hud] remote view: {} chunks ticketed, {} sent, {} queued last tick"
-                            + " around chunk ({}, {}) radius {}",
-                    ticketed.size(), sent.size(), lastPushed, cx, cz, radius);
+            F4HudMod.LOGGER.info("[F4Hud] remote view: {} chunks ticketed, {} missing on the client,"
+                            + " {} queued last tick around chunk ({}, {}) radius {}",
+                    ticketed.size(), RemoteViewState.missing().length, lastPushed, cx, cz, radius);
         }
     }
 
@@ -124,7 +125,8 @@ public final class RemoteViewStreamer {
         radius = wantedRadius;
         desired.clear();
         ticketed.clear();
-        sent.clear();
+        queuedThisReport.clear();
+        lastReport = null;
         lastPushed = 0;
         for (int dx = -wantedRadius; dx <= wantedRadius; dx++) {
             for (int dz = -wantedRadius; dz <= wantedRadius; dz++) {
@@ -161,40 +163,38 @@ public final class RemoteViewStreamer {
     }
 
     /**
-     * 1.1.14 的核心：主动把机位那一片已经加载好的区块塞进 {@code PlayerChunkSender} 的待发队列。
+     * 1.1.15 的核心：照着客户端报上来的缺失清单，把机位那一片区块塞进 {@code PlayerChunkSender} 的待发队列。
      *
-     * <p>1.1.13 的日志证明只靠原版 {@code ChunkMap.onChunkReadyToSend} 不够：视图切换的那一刻机位
-     * 区块往往还没读出来（{@code getChunkToSend} 返回 null），之后它们从「未就绪」变成「就绪」时
-     * 并不会再走一遍补发，于是客户端从头到尾只拿到自己视野内那 100 来个区块，远处永远是天空。
-     * 这里每 tick 扫一遍机位圆，把「已加载 且 玩家自己视野没覆盖 且 没排过队」的区块补上，
-     * 剩下的限流/批量由原版 {@code PlayerChunkSender.sendNextChunks} 负责。
+     * <p>1.1.14 的教训是「谁记住发过什么」都会错：服务端记着发过，客户端却可能因为渲染距离变化重建
+     * {@code ClientChunkCache} 而把远处的区块扔掉。所以现在只认客户端的实际库存——它每秒报一次缺哪些，
+     * 这里就补哪些；补过的下一 tick 若客户端已经拿到，清单里自然就没有了，不会重复发包。
      */
     private static void pushChunks(ServerLevel level, ServerPlayer player) {
+        long[] missing = RemoteViewState.missing();
+        if (missing != lastReport) {
+            lastReport = missing;
+            queuedThisReport.clear();
+        }
         int pushed = 0;
-        for (long key : desired) {
+        for (long key : missing) {
             if (pushed >= PUSH_PER_TICK) {
                 break;
             }
-            if (sent.contains(key)) {
-                continue;
-            }
-            ChunkPos pos = new ChunkPos(key);
-            if (CameraTracking.playerCovers(player, pos.x, pos.z)) {
-                // 玩家自己视野里的区块由原版负责，不去重复推送
-                sent.add(key);
+            if (queuedThisReport.contains(key)) {
                 continue;
             }
             if (player.connection.chunkSender.isPending(key)) {
-                sent.add(key);
+                queuedThisReport.add(key);
                 continue;
             }
+            ChunkPos pos = new ChunkPos(key);
             var chunk = level.getChunkSource().getChunkNow(pos.x, pos.z);
             if (chunk == null) {
-                // 还没读出来，下一 tick 再试
+                // 还没从磁盘/生成队列里读出来，等客户端下一次报缺
                 continue;
             }
             player.connection.chunkSender.markChunkPendingToSend(chunk);
-            sent.add(key);
+            queuedThisReport.add(key);
             pushed++;
         }
         lastPushed = pushed;
@@ -245,7 +245,8 @@ public final class RemoteViewStreamer {
         tickingTicket = false;
         desired.clear();
         ticketed.clear();
-        sent.clear();
+        queuedThisReport.clear();
+        lastReport = null;
         lastPushed = 0;
     }
 
