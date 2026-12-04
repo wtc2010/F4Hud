@@ -11,9 +11,23 @@ import json, os, re, shutil, subprocess, sys, zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DEPS = os.path.join(ROOT, '.deps')
-MC_HOME = r'G:\0\我的世界重度机械症整合包\.minecraft'
-VERSION_ID = 'F4模组测试'
-JDK = r'C:\Users\seewo\Doubao\chats\2026-10-23\new-chat-1\jdk21\jdk-21.0.13+9'
+
+
+def argval(name, default=''):
+    """--name=value 优先，其次环境变量 F4HUD_<NAME>，最后用默认值。"""
+    env = 'F4HUD_' + name.lstrip('-').replace('-', '_').upper()
+    val = default
+    for a in sys.argv[1:]:
+        if a.startswith(name + '='):
+            val = a.split('=', 1)[1]
+    if val == default and os.environ.get(env):
+        val = os.environ[env]
+    return val
+
+
+MC_HOME = argval('--mc-home', r'G:\\0\\我的世界重度机械症整合包\\.minecraft')
+VERSION_ID = argval('--version-id', 'F4模组测试')
+JDK = argval('--jdk', r'C:\\Users\\seewo\\Doubao\\chats\\2026-10-23\\new-chat-1\\jdk21\\jdk-21.0.13+9')
 JAVAC = os.path.join(JDK, 'bin', 'javac.exe')
 
 TOML_ENTRY = 'META-INF/neoforge.mods.toml'
@@ -112,13 +126,20 @@ def main():
             return
     root, why = pick_root()
     cp = classpath(root)
+    print('mc home:', MC_HOME)
+    print('version id:', VERSION_ID)
     print('classpath root:', root, '·', why)
     print('classpath jars:', len(cp))
     for p in (os.path.join(root, 'libraries', CLIENT_REL), os.path.join(root, 'libraries', NEOFORGE_REL)):
         if not os.path.exists(p):
             print('MISSING:', p)
             sys.exit(2)
-    javac = JAVAC if os.path.exists(JAVAC) else (shutil.which('javac') or '')
+    cand = [JAVAC]
+    jh = os.environ.get('JAVA_HOME', '')
+    if jh:
+        cand.append(os.path.join(jh, 'bin', 'javac.exe' if os.name == 'nt' else 'javac'))
+    cand.append(shutil.which('javac') or '')
+    javac = next((c for c in cand if c and os.path.exists(c)), '')
     if not javac:
         print('NO_JAVAC: 既没有 %s，PATH 里也没有 javac' % JAVAC)
         sys.exit(2)
