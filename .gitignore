@@ -21,3 +21,6 @@ __pycache__/
 # Windows
 Thumbs.db
 desktop.ini
+_t.py
+_t.log
+_build_local.py
