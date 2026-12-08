@@ -3,9 +3,11 @@
 instance classpath, then package the mod jar.
 
 Classpath resolution order:
-  1. --deps-only / G: offline / version json missing  -> ROOT/.deps (frozen snapshot)
-  2. otherwise                                        -> G:\\...\\.minecraft (live instance)
-Run `python build.py --sync-deps` while the drive is plugged in to refresh ROOT/.deps.
+  1. --deps-only / mod-test instance offline / version json missing -> ROOT/.deps (frozen snapshot)
+  2. otherwise                                                     -> <instance>/.minecraft (live)
+The instance is found via --mc-home= / F4HUD_MC_HOME, otherwise by scanning D:-Z: for a
+known pack folder (USB drive removed, letters change, nothing to edit). Run
+`python build.py --sync-deps` while the instance is reachable to refresh ROOT/.deps.
 """
 import json, os, re, shutil, subprocess, sys, zipfile
 
@@ -25,10 +27,29 @@ def argval(name, default=''):
     return val
 
 
-MC_HOME = argval('--mc-home', r'G:\\0\\我的世界重度机械症整合包\\.minecraft')
+MC_HOME_FLAG = argval('--mc-home', '')
 VERSION_ID = argval('--version-id', 'F4模组测试')
-JDK = argval('--jdk', r'C:\\Users\\seewo\\Doubao\\chats\\2026-10-23\\new-chat-1\\jdk21\\jdk-21.0.13+9')
+JDK = argval('--jdk', r'C:\Users\seewo\Doubao\chats\2026-10-23\new-chat-1\jdk21\jdk-21.0.13+9')
 JAVAC = os.path.join(JDK, 'bin', 'javac.exe')
+
+# 整合包可能待在任意一块盘上（U 盘换成移动硬盘、盘符变了都无所谓），按目录名扫。
+INSTANCE_NAMES = ('我的世界重度机械症整合包', '机械动力：航空学')
+DEFAULT_MC_HOME = os.path.join('G:\\0', INSTANCE_NAMES[0], '.minecraft')
+
+
+def find_mc_home(version_id):
+    """扫描各盘符找带 version_id 实例的 .minecraft；找不到返回 None。"""
+    for letter in 'DEFGHIJKLMNOPQRSTUVWXYZ':
+        for prefix in ('0', ''):
+            for name in INSTANCE_NAMES:
+                home = os.path.join('%s:\\' % letter, prefix, name, '.minecraft')
+                json_path = os.path.join(home, 'versions', version_id, version_id + '.json')
+                if os.path.exists(json_path):
+                    return home
+    return None
+
+
+MC_HOME = MC_HOME_FLAG or find_mc_home(VERSION_ID) or DEFAULT_MC_HOME
 
 TOML_ENTRY = 'META-INF/neoforge.mods.toml'
 
@@ -59,7 +80,7 @@ def lib_paths(root):
 def sync_deps():
     """Freeze the classpath into ROOT/.deps so the project builds without the USB drive."""
     if not os.path.exists(version_json(MC_HOME)):
-        print('SYNC_FAILED: 找不到 %s（U 盘插上了吗？）' % version_json(MC_HOME))
+        print('SYNC_FAILED: 找不到 %s（整合包所在的盘插上了吗？）' % version_json(MC_HOME))
         sys.exit(2)
     src_lib = os.path.join(MC_HOME, 'libraries')
     dst_lib = os.path.join(DEPS, 'libraries')
@@ -86,10 +107,10 @@ def pick_root():
     if DEPS_ONLY:
         return DEPS, 'forced (.deps)'
     if os.path.exists(version_json(MC_HOME)):
-        return MC_HOME, 'live (G:)'
+        return MC_HOME, 'live (%s)' % MC_HOME[:2]
     if os.path.exists(version_json(DEPS)):
         return DEPS, 'cache (.deps)'
-    print('NO_CLASSPATH: G: 不在线，且没有 .deps 缓存。插上 U 盘跑一次 --sync-deps')
+    print('NO_CLASSPATH: 找不到整合包实例，且没有 .deps 缓存。插上盘跑一次 --sync-deps')
     sys.exit(2)
 
 
