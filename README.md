@@ -159,17 +159,19 @@ f4hud/
   screenshots/                          真机验证截图
 ```
 
-## 构建（U 盘不在也能跑）
+## 构建（整合包实例不在也能跑）
 
 ```powershell
-python build.py              # 有 U 盘就直连实例；没 U 盘自动用 .deps 缓存
-python build.py --sync-deps  # U 盘插上时跑一次，把 classpath 冻结进 .deps/（91.9 MB）
-python build.py --deps-only  # 强制只用缓存，验证「拔了 U 盘也能编」
+python build.py              # 找得到实例就直连；找不到自动用 .deps 缓存（108 个 jar，93 MB）
+python build.py --sync-deps  # 实例在的时候跑一次，把 classpath 冻结进 .deps/
+python build.py --deps-only  # 强制只用缓存，验证「不插盘也能编」
+python build.py --mc-home=D:\某个位置\.minecraft --version-id=F4模组测试
 ```
 
-1. classpath 来源按顺序判定：`G:\...\versions\F4模组测试\F4模组测试.json` 存在 → 直连实例；否则 → `.deps/`（`--sync-deps` 从实例拷来的冻结快照，108 个 jar + 两个关键 jar，共 91.9 MB，已在 `.gitignore` 里）；
-2. 用 `jdk-21.0.13` 的 javac（`--release 21`）编译，找不到就退回 PATH 里的 `javac`；
-3. 打包 `dist/f4hud-<version>.jar`，版本号取自 `neoforge.mods.toml`；打包时会把 `neoforge.mods.toml` 的 UTF-8 BOM 去掉，打完再读回来核对一次 `TOML_HEAD`。
+1. classpath 来源按顺序判定：实例存在 → 直连实例；否则 → `.deps/`（`--sync-deps` 从实例拷来的冻结快照，108 个 jar + 两个关键 jar，共 93 MB，已在 `.gitignore` 里）；
+2. 实例位置不写死：`--mc-home=` 显式指定 > 环境变量 `F4HUD_MC_HOME` > 自动扫 `D:`–`Z:` 的 `<盘>:\0\<整合包名>\.minecraft` 与 `<盘>:\<整合包名>\.minecraft`（`我的世界重度机械症整合包`、`机械动力：航空学`），用 `versions\<version-id>\<version-id>.json` 是否存在做校验 ⇒ 换盘、换盘符、换目录都不用改代码；
+3. 用 `jdk-21.0.13` 的 javac（`--release 21`）编译，找不到就退回 PATH 里的 `javac`；
+4. 打包 `dist/f4hud-<version>.jar`，版本号取自 `neoforge.mods.toml`；打包时会把 `neoforge.mods.toml` 的 UTF-8 BOM 去掉，打完再读回来核对一次 `TOML_HEAD`。
 
 （JDK 路径在 build.py 顶部的 `JDK` 常量里，需要时改成自己的 JDK 21 即可。`python` 必须是真 Python，别用 WindowsApps 那个 store stub，否则报 `EXIT=9009`。）
 
