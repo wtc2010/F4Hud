@@ -20,12 +20,23 @@ import net.minecraft.world.level.chunk.LevelChunk;
  * {@code ServerGamePacketListenerImpl.chunkSender}、{@code ServerPlayer.setChunkTrackingView}。
  * {@code ChunkMapMixin} 在 {@code updateChunkTracking} 的 HEAD 调 {@link #apply}，
  * 流送器在开窗/关窗时各调一次，保证不用等玩家跨区块就立即生效。
+ *
+ * <p>1.1.17：关窗时不再一次性叫客户端忘掉几百个机位区块。一次性 Forget 会让 Sodium
+ * 在同一帧里重建整套区块网格，主画面会闪一下；改成每 tick 只丢 {@link #DROPS_PER_TICK} 个，
+ * 分几帧消化完，最后再把视图交还原版。
  */
 public final class CameraTracking {
 
     private static final int MIN_RADIUS = 2;
     private static final int MAX_RADIUS = 32;
+    /** 关窗后每 tick 最多通知客户端忘掉多少个机位区块。 */
+    private static final int DROPS_PER_TICK = 24;
     private static long lastLogMillis;
+
+    /** 关窗收尾进行中：视图还是并集视图，但要分批把多出来的区块丢掉。 */
+    private static boolean shrinking;
+    private static ServerPlayer shrinkOwner;
+    private static String shrinkDimension;
 
     private CameraTracking() {
     }
@@ -37,16 +48,17 @@ public final class CameraTracking {
      */
     public static boolean apply(ServerPlayer player) {
         RemoteViewState.View view = RemoteViewState.current();
-        if (!view.active() || view.dimension().isEmpty()) {
-            return false;
+        boolean sameDimension = false;
+        ServerLevel level = player.level() instanceof ServerLevel serverLevel ? serverLevel : null;
+        if (level != null && view.active() && !view.dimension().isEmpty()) {
+            sameDimension = level.dimension().location().toString().equals(view.dimension());
         }
-        if (!(player.level() instanceof ServerLevel level)) {
-            return false;
-        }
-        if (!level.dimension().location().toString().equals(view.dimension())) {
-            return false;
+        if (!view.active() || level == null || !sameDimension) {
+            // 关窗后的收尾：分批把机位区块丢给客户端，丢完再把视图还给原版
+            return drainPendingDrops(player);
         }
         try {
+            clearShrink();
             ChunkPos playerCenter = player.chunkPosition();
             int serverViewDistance = level.getServer().getPlayerList().getViewDistance();
             int playerRadius = Mth.clamp(player.requestedViewDistance(), MIN_RADIUS, Math.max(MIN_RADIUS, serverViewDistance));
@@ -62,7 +74,7 @@ public final class CameraTracking {
         }
     }
 
-    /** 关窗后把视图收回到原版状态，客户端会丢掉机位那些区块。 */
+    /** 关窗后把视图收回到原版状态；机位区块分批让客户端忘掉。 */
     public static void restore(ServerPlayer player) {
         if (!(player.level() instanceof ServerLevel level)) {
             return;
@@ -70,14 +82,72 @@ public final class CameraTracking {
         try {
             ChunkTrackingView current = player.getChunkTrackingView();
             if (current instanceof ChunkTrackingView.Positioned) {
+                clearShrink();
                 return;
+            }
+            shrinkOwner = player;
+            shrinkDimension = level.dimension().location().toString();
+            shrinking = true;
+            drainPendingDrops(player);
+        } catch (Throwable t) {
+            clearShrink();
+            F4HudMod.LOGGER.warn("[F4Hud] failed to restore the vanilla chunk view", t);
+        }
+    }
+
+    /**
+     * 每 tick 消化一部分待丢弃的机位区块，全部丢完后装上原版视图。
+     *
+     * @return true 表示这一 tick 仍由我们接管（调用方取消原版逻辑）
+     */
+    private static boolean drainPendingDrops(ServerPlayer player) {
+        if (!shrinking) {
+            return false;
+        }
+        if (shrinkOwner != player || !(player.level() instanceof ServerLevel level)
+                || !level.dimension().location().toString().equals(shrinkDimension)) {
+            // 换玩家 / 换维度 / 下线：别再拖着了，交给原版
+            clearShrink();
+            return false;
+        }
+        try {
+            ChunkTrackingView current = player.getChunkTrackingView();
+            if (!(current instanceof CameraTrackingView)) {
+                clearShrink();
+                return false;
             }
             int serverViewDistance = level.getServer().getPlayerList().getViewDistance();
             int radius = Mth.clamp(player.requestedViewDistance(), MIN_RADIUS, Math.max(MIN_RADIUS, serverViewDistance));
-            install(player, level, ChunkTrackingView.of(player.chunkPosition(), radius));
+            ChunkTrackingView target = ChunkTrackingView.of(player.chunkPosition(), radius);
+            int[] dropped = {0};
+            current.forEach(pos -> {
+                if (dropped[0] >= DROPS_PER_TICK) {
+                    return;
+                }
+                if (!target.contains(pos.x, pos.z)) {
+                    player.connection.chunkSender.dropChunk(player, pos);
+                    dropped[0]++;
+                }
+            });
+            if (dropped[0] > 0) {
+                return true;
+            }
+            clearShrink();
+            install(player, level, target);
+            F4HudMod.LOGGER.info("[F4Hud] camera chunk view released back to vanilla ({} radius {})",
+                    target, radius);
+            return true;
         } catch (Throwable t) {
-            F4HudMod.LOGGER.warn("[F4Hud] failed to restore the vanilla chunk view", t);
+            clearShrink();
+            F4HudMod.LOGGER.warn("[F4Hud] failed while shrinking the camera chunk view; handing back to vanilla", t);
+            return false;
         }
+    }
+
+    private static void clearShrink() {
+        shrinking = false;
+        shrinkOwner = null;
+        shrinkDimension = null;
     }
 
     private static void install(ServerPlayer player, ServerLevel level, ChunkTrackingView wanted) {
