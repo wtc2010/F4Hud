@@ -176,6 +176,8 @@
 - **1.1.10 未进游戏验证**：只做到 `python build.py` 编译通过 + javap 确认 `REFRESH_ALT`（id 82 = R）已注册、`clampPoseToRenderRange` / `liftOutOfSolid` / `drawOutOfRangeBadge` 已进字节码。进游戏要点：按 R 应出现 `[F4Hud] PiP view refreshed from the current camera`；`/tp 5000 5000 5000` 应出现 `clamping the camera to 160 blocks`，且小窗仍有画面 + 顶部橙字角标。
 - **1.1.11 未进游戏验证**（按要求）：`python build.py --deps-only` 编译通过、jar 31 个条目、`f4hud.mixins.json` 已打进包、`neoforge.mods.toml` 无 BOM；mixin 曾在真机启动时报告过两次错误（`ChunkStatus` 描述符旧包名、`ChunkCacheAccess` 在 mixin 包内被直接引用），都已修掉，但最终这版没有进世界跑过。
 
+- 1.1.16 / 1.1.17 真机（`机械动力` 实例，只启用 f4hud + Sodium 0.8.13）：开窗后 `0 missing on the client, 0 queued last tick`、`far probe` 里 `remoteChunks=51`、`loaded=true`——远景进窗口不再是天空；关窗时主画面不再闪一下。
+
 ## 目录
 
 ```
