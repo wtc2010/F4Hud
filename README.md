@@ -1,10 +1,10 @@
-# F4Hud 1.1.11 —— 基于 Vantage / CamUtilities 的参考改造
+# F4Hud 1.1.17 —— 基于 Vantage / CamUtilities 的参考改造
 
 ## 这是什么
 
 本目录是从 `f4hud-1.0.5.jar` 反解出来、并参考 `新建文件夹` 里的两个模组
 （**Vantage**：客户端 HUD/设置界面；**CamUtilities**：相机缩放 / 分离相机 / 自定义视角）
-重写后的 F4Hud 源码工程，产物在 `dist/`，最新到 `dist/f4hud-1.1.11.jar`。
+重写后的 F4Hud 源码工程，产物在 `dist/`，最新到 `dist/f4hud-1.1.17.jar`。
 
 > **1.1.9 的源码当时没回收**（只把成品拷进了整合包 `机械动力：航空学/mods/f4hud-1.1.9.jar`），
 > 下面那条 1.1.9 记录是拿 `f4hud-1.1.8.jar` 与该 jar 逐类对比常量池 + javap 反汇编还原的。
@@ -24,6 +24,35 @@
 | 8 | 渲染路径改为 CPU 回读 + DynamicTexture + 原版 blit | 不再把 FBO 纹理直接绑给自定义材质（那是最容易全黑的写法），改成“读回像素 → 上传 DynamicTexture → 原版 `GuiGraphics.blit`”。 |
 
 ## 版本记录
+
+- **1.1.17（关窗不再让主画面闪一下）**
+  - 现象（你的反馈）：「按下F4之后再按F4，大窗口会闪一下」。
+  - 根因：关窗那一 tick 一次性给客户端发几百个 `ClientboundForgetLevelChunkPacket`（机位那一片区块），Sodium 在同一帧把整套区块网格重建成空，主画面缺一帧。
+  - 修法：`CameraTracking.restore()` 只置「收尾中」状态，`drainPendingDrops()` 每 tick 只丢 `DROPS_PER_TICK = 24` 个，全丢完才 `install()` 原版视图并交还。期间 `ChunkMapMixin` 继续取消原版 `updateChunkTracking`，所以原版不会抢着一次性丢。
+  - 日志：`camera chunk view released back to vanilla (... radius N)`。
+
+- **1.1.16（关键：机位区块终于真的送到客户端，远景不再是天空）**
+  - 现象：1.1.15 的日志长期是 `387 missing on the client, 0 queued last tick`——客户端一直缺三百多个机位区块，服务端却一个都不排。
+  - 根因（javap 反编译 `client-1.21.1-20240808.144430-srg.jar` 确认）：`ChunkHolder.getChunkToSend()` = `sendSync.isDone() ? getTickingChunk() : null`，只有 **BLOCK_TICKING** 等级的区块才返回；`PlayerChunkSender.collectChunksToSend` 把返回 null 的过滤掉**但不从 `pendingChunks` 移除**。机位原来用半径 0 的票据（等级 33，只到 FULL），于是永远发不出去、还一直占着 `isPending()`。
+  - 修法：机位只挂**一张**区域票据，`ticketRadius = 机位半径 + TICKET_MARGIN(2)`，最外圈等级也落在 BLOCK_TICKING 以内，剩下的交给原版 `PlayerChunkSender`；顺带比原来「每区块一张票」更省。
+  - 验证（真机）：`remote view: 0 missing on the client, 0 queued last tick, ticket level 19 ... (ticket radius 14)` + `far probe: ... loaded=true, remoteChunks=51`（1.1.15 及以前 `remoteChunks` 恒 0）。
+  - 附带事故：这一版第一次打包时 `neoforge.mods.toml` 的 `description='''` 少写了收尾三引号（PowerShell 单引号串尾 `'''` 被吃成一个 `'`），FML 报 `File mods\f4hud-1.1.16.jar is not a valid mod file` + `ParsingException: Not enough data available`，Sodium 跟着报 `Sodium's config could not be found`。`f1ce7af` 已修；**改 toml 一律用 python 写，别用 PowerShell 拼字符串**。
+
+- **1.1.15（客户端说话：缺什么就报什么）**
+  - 1.1.14 的服务端记账（`sent` 集合）必然错：客户端 `ClientChunkCache` 的存储半径是 `max(2, 渲染距离) + 3`，渲染距离一变就重建存储、把范围外区块扔掉，服务端却以为「发过了」，于是永不补发。
+  - 改为 `PipRenderer.publishMissingChunks()` 每秒遍历机位圆，把客户端 `getChunkSource().getChunk(x, z, FULL, false) == null` 的区块 key 写进 `RemoteViewState.publishMissing(...)`；服务端 `RemoteViewStreamer.pushChunks()` 照单补发（每 tick 上限 `PUSH_PER_TICK = 32`）。
+
+- **1.1.14（补齐远处区块）**
+  - 并集视图装得早，机位那一片区块当时还没加载完，`onChunkReadyToSend` 也补不上；改为每 tick 主动把「机位圆内、已加载、不在待发队列」的区块 `markChunkPendingToSend`。
+
+- **1.1.13（诊断版，结论：区块根本没到客户端）**
+  - 加 `far probe`（每 2 秒）：打印机位所在区块 `loaded=`、Sodium `sectionReady=`、`blockAtCam=`、`remoteChunks=N (accepted, dropped)`、`clientChunks=`；`chunk view installed` 里加 `pushed=/dropped=`。
+  - 结论：`clientChunks` 始终≈玩家自己视野量、`remoteChunks=0`，说明是**服务端没发出去**，不是 Sodium 不画。
+
+- **1.1.12（并集区块视图）**
+  - 不再手工 `connection.send(ClientboundLevelChunkWithLightPacket)`（绕过 `PlayerChunkSender` 会被原版 `ChunkTrackingView.difference` 判成视野外而 Forget），改为把玩家的 `ChunkTrackingView` 换成 `CameraTrackingView`（玩家圆 ∪ 机位圆，`shared/CameraTrackingView`，服务端/客户端都能用），收发交给原版。
+  - `ChunkMapMixin` 在 `updateChunkTracking` 的 HEAD 接管；`TrackedEntityMixin` 用 `@ModifyVariable(method="updatePlayer", at=@At("STORE"), index=10)` 放宽实体可见性判定，机位附近的生物也会被推给客户端。
+  - `RemoteViewStreamer` 只保留票据职责。
 
 - **1.1.11（关键：单人存档里小窗变成「另一名玩家」那样的真·独立镜头；联机退回 1.1.9 的冻帧）**
   - 现象（你的反馈）：1.1.10 的「把机位夹到最近的可渲染处」不对味——「不是让镜头卡在范围外，而是让镜头跟另外一位玩家一样有独立的，唯一一个区别是窗口像旁观模式的」。
