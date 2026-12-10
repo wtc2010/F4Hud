@@ -29,8 +29,8 @@ import java.util.Set;
  * <ul>
  *   <li>给机位周围的区块加 {@link TicketType#PLAYER} 票据（半径 0 ⇒ 区块等级 33，只加载不 tick），
  *       让地形在内存里生成好；</li>
- *   <li>机位中心再挂一张半径 {@value #TICKING_RADIUS} 的票据（等级 29~31 ⇒ 方块/实体 tick），
- *       让那里的生物与机器像有人在旁边一样运转；</li>
+ *   <li>机位中心再挂一张覆盖整个机位视野的票据（半径 = 视野半径 + {@value #TICKET_MARGIN}），
+ *       让最外圈的区块等级也够 BLOCK_TICKING，原版 {@code PlayerChunkSender} 才肯真的发出去；</li>
  *   <li>区块的收发交给 {@link CameraTracking}：玩家的区块跟踪视图变成「玩家视野 ∪ 机位视野」，
  *       于是机位那一带的区块由原版 {@code PlayerChunkSender} 正常推送，玩家走开也不会被踹掉。</li>
  * </ul>
@@ -41,12 +41,18 @@ import java.util.Set;
 @EventBusSubscriber(modid = F4HudMod.MOD_ID, bus = EventBusSubscriber.Bus.GAME)
 public final class RemoteViewStreamer {
 
-    /** 每 tick 最多加几张票据，避免一次几百个 addRegionTicket 卡主线程。 */
-    private static final int TICKETS_PER_TICK = 48;
     /** 每 tick 最多补发几个区块，交给原版 PlayerChunkSender 排队（它自己还会按批次限流）。 */
     private static final int PUSH_PER_TICK = 32;
-    /** 机位中心这张票据的半径：4 ⇒ 中心区块等级 29，9×9 区块都在方块/实体 tick。 */
-    private static final int TICKING_RADIUS = 4;
+    /**
+     * 机位票据在机位视野半径上多给几圈。
+     *
+     * <p>关键：{@code ChunkHolder.getChunkToSend()} 只在 {@code sendSync} 完成且
+     * {@code getTickingChunk()} 非空时才返回区块，也就是只有到 BLOCK_TICKING 等级的区块才会被
+     * {@code PlayerChunkSender} 真的发出去。半径 0 的票据只把区块抬到 FULL（等级 33），永远发不出去
+     * —— 1.1.15 里「客户端一直缺几百个区块、服务端一直 0 queued」就是这么来的。
+     * 多给两圈后，机位视野最外圈的等级也落在 BLOCK_TICKING 以内。
+     */
+    private static final int TICKET_MARGIN = 2;
     /** 半径下限/上限（区块），防止客户端传进来离谱的值。 */
     private static final int MIN_RADIUS = 4;
     private static final int MAX_RADIUS = 32;
@@ -58,9 +64,11 @@ public final class RemoteViewStreamer {
     private static int anchorZ;
     private static int radius;
     private static boolean tickingTicket;
+    /** 当前这张机位票据的半径与中心等级；撤票时必须和加票时完全一致。 */
+    private static int ticketRadius;
+    private static int ticketLevel;
 
     private static final Set<Long> desired = new HashSet<>();
-    private static final Set<Long> ticketed = new HashSet<>();
     /** 本轮客户端清单里已经入队的区块：清单每秒换一个新数组，换代时清空，避免同一份清单反复入队。 */
     private static final Set<Long> queuedThisReport = new HashSet<>();
     private static long[] lastReport;
@@ -104,15 +112,14 @@ public final class RemoteViewStreamer {
             start(level, player, view, cx, cz, wantedRadius);
         }
 
-        addTickets(level);
         pushChunks(level, player);
 
         long now = System.currentTimeMillis();
         if (now - lastLogMillis >= LOG_INTERVAL_MS) {
             lastLogMillis = now;
-            F4HudMod.LOGGER.info("[F4Hud] remote view: {} chunks ticketed, {} missing on the client,"
-                            + " {} queued last tick around chunk ({}, {}) radius {}",
-                    ticketed.size(), RemoteViewState.missing().length, lastPushed, cx, cz, radius);
+            F4HudMod.LOGGER.info("[F4Hud] remote view: {} missing on the client, {} queued last tick,"
+                            + " ticket level {} around chunk ({}, {}) radius {} (ticket radius {})",
+                    RemoteViewState.missing().length, lastPushed, ticketLevel, cx, cz, radius, radius + TICKET_MARGIN);
         }
     }
 
@@ -124,7 +131,6 @@ public final class RemoteViewStreamer {
         anchorZ = cz;
         radius = wantedRadius;
         desired.clear();
-        ticketed.clear();
         queuedThisReport.clear();
         lastReport = null;
         lastPushed = 0;
@@ -136,30 +142,20 @@ public final class RemoteViewStreamer {
                 desired.add(ChunkPos.asLong(cx + dx, cz + dz));
             }
         }
-        if (TICKING_RADIUS > 0) {
-            ChunkPos anchor = new ChunkPos(cx, cz);
-            level.getChunkSource().addRegionTicket(TicketType.PLAYER, anchor, TICKING_RADIUS, anchor);
-            tickingTicket = true;
-        }
+        // 一张覆盖整个机位视野的票据：半径 = 视野半径 + TICKET_MARGIN，
+        // 这样最外圈的区块等级也够 BLOCK_TICKING，原版 PlayerChunkSender 才肯把区块发出去。
+        ticketRadius = wantedRadius + TICKET_MARGIN;
+        ChunkPos anchor = new ChunkPos(cx, cz);
+        level.getChunkSource().addRegionTicket(TicketType.PLAYER, anchor, ticketRadius, anchor);
+        tickingTicket = true;
+        // 票据等级 = MAX_LEVEL - radius，MAX_LEVEL 是 33；只是拿来打日志方便对照
+        ticketLevel = 33 - ticketRadius;
         // 不用等玩家跨区块：立刻把并集视图装上，机位那一带的地形马上开始推
         CameraTracking.apply(player);
         F4HudMod.LOGGER.info("[F4Hud] remote view: streaming the fixed camera area around chunk ({}, {})"
-                + " with radius {} chunks (singleplayer independent camera)", cx, cz, radius);
-    }
-
-    private static void addTickets(ServerLevel level) {
-        int added = 0;
-        for (long key : desired) {
-            if (added >= TICKETS_PER_TICK) {
-                return;
-            }
-            if (!ticketed.add(key)) {
-                continue;
-            }
-            ChunkPos pos = new ChunkPos(key);
-            level.getChunkSource().addRegionTicket(TicketType.PLAYER, pos, 0, pos);
-            added++;
-        }
+                        + " with radius {} chunks, ticket radius {} (center ticket level {});"
+                        + " chunks at the rim reach level {}",
+                cx, cz, radius, ticketRadius, ticketLevel, 33 - TICKET_MARGIN);
     }
 
     /**
@@ -202,7 +198,7 @@ public final class RemoteViewStreamer {
 
     /** 关窗 / 换维度 / 退出世界：撤票并把区块视图收回原版。 */
     private static void stop(MinecraftServer server) {
-        if (!streaming && ticketed.isEmpty()) {
+        if (!streaming && !tickingTicket) {
             return;
         }
         ServerLevel level = null;
@@ -217,15 +213,7 @@ public final class RemoteViewStreamer {
             if (tickingTicket) {
                 ChunkPos anchor = new ChunkPos(anchorX, anchorZ);
                 try {
-                    level.getChunkSource().removeRegionTicket(TicketType.PLAYER, anchor, TICKING_RADIUS, anchor);
-                } catch (Throwable ignored) {
-                    // 已经被别处清掉了
-                }
-            }
-            for (long key : ticketed) {
-                ChunkPos pos = new ChunkPos(key);
-                try {
-                    level.getChunkSource().removeRegionTicket(TicketType.PLAYER, pos, 0, pos);
+                    level.getChunkSource().removeRegionTicket(TicketType.PLAYER, anchor, ticketRadius, anchor);
                 } catch (Throwable ignored) {
                     // 已经被别处清掉了
                 }
@@ -233,9 +221,8 @@ public final class RemoteViewStreamer {
             if (!level.players().isEmpty()) {
                 CameraTracking.restore(level.players().get(0));
             }
-            if (!ticketed.isEmpty()) {
-                F4HudMod.LOGGER.info("[F4Hud] remote view: stopped streaming {} chunks", ticketed.size());
-            }
+            F4HudMod.LOGGER.info("[F4Hud] remote view: stopped streaming the camera area (ticket radius {})",
+                    ticketRadius);
         }
         streaming = false;
         dimension = "";
@@ -244,7 +231,6 @@ public final class RemoteViewStreamer {
         radius = 0;
         tickingTicket = false;
         desired.clear();
-        ticketed.clear();
         queuedThisReport.clear();
         lastReport = null;
         lastPushed = 0;
